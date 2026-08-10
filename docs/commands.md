@@ -1,0 +1,93 @@
+# Cheatsheet comandi
+
+Documento di riferimento per la gestione del repository localmente, dell'infrastruttura di containerizzazione (Docker e Kind) e dei comandi Kubernetes ('kubectl')
+
+
+## 1. Gestione Filesystem e Git WOrkflow
+
+- **Vedere tutti i file della cartella corrente**:
+  ```bash
+  ls
+
+- **Verificare lo stato dei file e il ramo corrente**:
+  ```bash
+  git status
+
+- **Vedere la lista dei branch locali**:
+  ```bash
+  git branch
+
+- **Creare e spostarsi du un nuovo branch di lavoro**:
+  ```bash
+  git checkout -b <categoria>/<nome-branch>
+
+- **Salvare le modifiche locali**:
+  ```bash
+  git add .
+  git commit -m "<tipo>: <messaggio>" 
+
+- **Inviare il branch al repository remoto**:
+  ```bash
+  git push -u origin <nome-branch>
+
+
+## 2. Gestione Docker e Kind (Infrastruttura)
+
+- **Vedere tutti i container attivi**:
+  ```bash
+  docker ps
+
+- **Vedere tutti i container (compresi quelli fermi/non attivi)**:
+  ```bash
+  docker ps -a
+
+- **Vedere tutti i cluster Kind**:
+  ```bash
+  kind get clusters
+
+- **Creare un cluster Kind partendo da un file di configurazione**:
+  ```bash
+  kind create cluster --config cluster-config.yaml
+
+- **Eliminare un cluster Kind specifico**:
+  ```bash
+  kind delete cluster --name <nome-cluster>
+
+
+## 3. Ispezione e troubleshooting del CLuster (kubectl)
+
+### Monitoraggio risorse e componenti
+
+- **Osservare i nodi del cluster e controllarne lo stato**:
+  ```bash
+  kubectl get nodes
+
+- **Osservare tutti i Pod di tutti i namesapace dell'intero cluster**:
+  ```bash
+  kubectl get pods -A
+
+- **Vedere tutti i Service creati**:
+  ```bash
+  kubectl get svc
+
+### Documentazione e schema delle risorse
+
+- **Interrogare il cluster per vedere quali campi accetta ogni singola risorsa**:
+  ```bash
+  kubectl explain <tipo_risorsa>.<campo>.<sottocampo>
+
+### Debubbing, Log e connettività
+
+- **Vedere i dettagli e gli errori di un Pod**:
+  ```bash
+  kubectl describe pod -n <nome-namespace> <nome-pod>
+
+- **Leggere i log generati da un Pod**:
+  ```bash
+  kubectl logs -<nome-namespace> <nome-pod>
+
+- **Creare un tunnel di rete temporaneo (Port-Forwarding) tra il browser e il container**:
+  ```bash
+  kubectl port-forward svc/mio-sito-nginx 8080:80 <!-- svc/mio-sito-nginx definisce il punto di arrivo del tunnel (svc + nome svc); 8080:80 mappa la porta locale su quella del container -->
+
+

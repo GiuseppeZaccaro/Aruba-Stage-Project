@@ -1,0 +1,15 @@
+# OS & Editor perchè ognuno può lavorare con editor diversi
+.DS_Store
+.idea/
+.vscode/
+
+# Kubernetes & Kind local states / logs per evitare file locali di configuraione o log di debug
+*.kubeconfig
+kubeconfig
+*.log
+.helm/
+
+# Sensitive / Local Env dati sensibili
+.env
+*.pem
+*.key
