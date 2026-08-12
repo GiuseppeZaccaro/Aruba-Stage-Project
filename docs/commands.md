@@ -56,6 +56,36 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
 
 ## 3. Ispezione e troubleshooting del CLuster (kubectl)
 
+### Flag e opzioni utili (`kubectl`)
+
+
+
+| Flag | Forma Estesa | Descrizione / Utilizzo |
+
+| :--- | :--- | :--- |
+
+| `-n <ns>` | `--namespace <ns>` | Specifica il namespace target su cui eseguire il comando. |
+
+| `-A` | `--all-namespaces` | Esegue il comando su tutti i namespace del cluster. |
+
+| `-o wide` | `--output wide` | Mostra colonne e dettagli aggiuntivi nelle tabelle (IP, Nodo assegnato, ecc.). |
+
+| `-o yaml` | `--output yaml` | Esporta la configurazione completa della risorsa in formato YAML. |
+
+| `-o json` | `--output json` | Esporta la configurazione completa della risorsa in formato JSON. |
+
+| `-w` | `--watch` | Monitora i cambiamenti di stato della risorsa in tempo reale (es. da `Pending` a `Running`). |
+
+| `-l <k>=<v>` | `--selector` | Filtra le risorse in base alle Label assegnate. |
+
+| `--field-selector` | `--field-selector` | Filtra per attributi di sistema (es. `--field-selector status.phase=Pending`). |
+
+| `--force` | `--force` | Forza la rimozione o l'esecuzione immediata della risorsa dall'etcd del cluster. |
+
+| `--grace-period=0` | `--grace-period=0` | Annulla il tempo di attesa per lo spegnimento dei Pod (usato insieme a `--force`). | 
+
+
+
 ### Monitoraggio risorse e componenti
 
 - **Osservare i nodi del cluster e controllarne lo stato**:
@@ -84,7 +114,7 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
 
 - **Leggere i log generati da un Pod**:
   ```bash
-  kubectl logs -<nome-namespace> <nome-pod>
+  kubectl logs -n <nome-namespace> <nome-pod>
 
 - **Creare un tunnel di rete temporaneo (Port-Forwarding) tra il browser e il container**:
   ```bash

@@ -1,8 +1,8 @@
 #l'operatore ?= dice di usare questo valore di default, a meno che l'utente non lo sovrascriva da terminale
 
 # --- VARIABILI GENERALI ---
-CLUSTER_NAME ?= tirocinio-gz
-KIND_CONFIG  ?= platform/kind/cluster-config.yaml
+CLUSTER_NAME ?= tesi-cluster
+KIND_CONFIG  ?= platform/kind/kind.yaml
 
 # --- NAMESPACES DEDICATI ---
 NS_OPENPROJECT ?= openproject
@@ -10,15 +10,6 @@ NS_OPENPROJECT ?= openproject
 # --- PATHS HELM VALUES ---
 VAL_OPENPROJECT ?= apps/openproject/values.yaml
 
-# --- VARIABILI GENERALI ---
-CLUSTER_NAME ?= tirocinio-gz
-KIND_CONFIG  ?= platform/kind/cluster-config.yaml
-
-# --- NAMESPACES DEDICATI ---
-NS_OPENPROJECT ?= openproject
-
-# --- PATHS HELM VALUES ---
-VAL_OPENPROJECT ?= apps/openproject/values.yaml
 
 #la direttiva .PHONY dice a Make che questi comandi sono virtuali, 
 #eseguibili sempre a prescindere dalla presenza sul disco di file con lo stesso nome
@@ -35,10 +26,10 @@ cluster-up: ## Crea il cluster Kind
 cluster-down: ## Elimina il cluster Kind
 	kind delete cluster --name $(CLUSTER_NAME)
 
-helm-openproject: ## Installa/Aggiorna OpenProject su Kubernetes tramite Helm  (nome repo/nome chart)
+helm-openproject: ## Installa/Aggiorna OpenProject su Kubernetes tramite Helm (nome repo/nome chart)
 	helm repo add openproject https://charts.openproject.org || true
 	helm repo update
-	helm upgrade --install openproject openproject/openproject \ 
+	helm upgrade --install openproject openproject/openproject \
 		--namespace $(NS_OPENPROJECT) \
 		--create-namespace \
 		-f $(VAL_OPENPROJECT)

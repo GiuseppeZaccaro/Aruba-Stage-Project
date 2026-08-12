@@ -1,0 +1,67 @@
+alertmanager:
+  alertmanagerSpec:
+    env:
+      - name: SSL_CERT_FILE
+        value: /usr/local/share/ca-certificates/zscaler.crt
+    volumeMounts:
+      - mountPath: /usr/local/share/ca-certificates
+        name: zscaler-cert-volume
+    volumes:
+      - configMap:
+          name: zscaler-ca-cert
+        name: zscaler-cert-volume
+ 
+grafana:
+  env:
+    NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/zscaler.crt
+    SSL_CERT_FILE: /usr/local/share/ca-certificates/zscaler.crt
+  extraVolumeMounts:
+    - mountPath: /usr/local/share/ca-certificates
+      name: zscaler-cert-volume
+  extraVolumes:
+    - configMap:
+        name: zscaler-ca-cert
+      name: zscaler-cert-volume
+ 
+prometheus:
+  prometheusSpec:
+    env:
+      - name: SSL_CERT_FILE
+        value: /usr/local/share/ca-certificates/zscaler.crt
+    volumeMounts:
+      - mountPath: /usr/local/share/ca-certificates
+        name: zscaler-cert-volume
+    volumes:
+      - configMap:
+          name: zscaler-ca-cert
+        name: zscaler-cert-volume
+ 
+prometheus-node-exporter:
+  image:
+    registry: docker.io
+    repository: prom/node-exporter
+    tag:  "v1.8.2-distroless"
+    pullPolicy: IfNotPresent
+ 
+prometheusOperator:
+  # Rimuoviamo 'env' e usiamo la lista nativa 'containers' o 'extraArgs'
+  # Se serve solo la CA, colleghiamo i volumi senza la mappa 'env' conflittuale:
+  extraVolumeMounts:
+    - mountPath: /usr/local/share/ca-certificates
+      name: zscaler-cert-volume
+  extraVolumes:
+    - configMap:
+        name: zscaler-ca-cert
+      name: zscaler-cert-volume
+
+global:
+  env:
+    NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/zscaler.crt
+    SSL_CERT_FILE: /usr/local/share/ca-certificates/zscaler.crt
+  extraVolumeMounts:
+    - mountPath: /usr/local/share/ca-certificates
+      name: zscaler-cert-volume
+  extraVolumes:
+    - configMap:
+        name: zscaler-ca-cert
+      name: zscaler-cert-volume

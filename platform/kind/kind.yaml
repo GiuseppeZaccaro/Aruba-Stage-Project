@@ -1,0 +1,60 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: tesi-cluster
+networking:
+  ipFamily: ipv4
+  apiServerPort: 6443
+  podSubnet: "10.244.0.0/16"
+  serviceSubnet: "10.96.0.0/12"
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri".registry.configs."docker.io".tls]
+      ca_file = "/usr/local/share/ca-certificates/zscaler.crt"
+    [plugins."io.containerd.grpc.v1.cri".registry.configs."registry-1.docker.io".tls]
+      ca_file = "/usr/local/share/ca-certificates/zscaler.crt"
+    [plugins."io.containerd.grpc.v1.cri".registry.configs."production.cloudfront.docker.com".tls]
+      ca_file = "/usr/local/share/ca-certificates/zscaler.crt"
+    [plugins."io.containerd.grpc.v1.cri".registry.configs."ghcr.io".tls]
+      ca_file = "/usr/local/share/ca-certificates/zscaler.crt"
+    [plugins."io.containerd.grpc.v1.cri".registry.configs."quay.io".tls]
+      ca_file = "/usr/local/share/ca-certificates/zscaler.crt"
+    [plugins."io.containerd.grpc.v1.cri".registry.configs."mcr.microsoft.com".tls]
+      ca_file = "/usr/local/share/ca-certificates/zscaler.crt"
+nodes:
+  
+- role: control-plane
+  image: kindest/node:v1.32.5@sha256:e3b2327e3a5ab8c76f5ece68936e4cafaa82edf58486b769727ab0b3b97a5b0d
+  extraMounts:
+  - hostPath: /mnt/c/certificato/zscaler.cer
+    containerPath: /usr/local/share/ca-certificates/zscaler.crt
+  #modifico il processo di inizializzazione del nodo iniettando parametri aggiunti
+  #applico la label ingress-ready=true al control-plane in modo che l'ingresso controller
+  #non finisca sul nodo worker (non funzionerebbe nulla  perchè gli extraPortMappings esistono solo sul control-plane)
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "ingress-ready=true"
+  extraPortMappings:
+  - containerPort: 80
+    hostPort: 8000
+    protocol: TCP
+  - containerPort: 443
+    hostPort: 8443
+    protocol: TCP
+  - containerPort: 30080
+    hostPort: 8080
+    protocol: TCP
+
+- role: worker
+  image: kindest/node:v1.32.5@sha256:e3b2327e3a5ab8c76f5ece68936e4cafaa82edf58486b769727ab0b3b97a5b0d
+  extraMounts:
+      - hostPath: /mnt/c/certificato/zscaler.cer
+        containerPath: /usr/local/share/ca-certificates/zscaler.crt
+  kubeadmConfigPatches:
+  - |
+    kind: JoinConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "org.devops.env=local"

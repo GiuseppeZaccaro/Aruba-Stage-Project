@@ -1,0 +1,19 @@
+openproject:
+  https: false
+  #nome host primario con cui l'applicazione si aspetta di essere contattata dal browser
+  host: "openproject.local:8000" 
+
+
+persistence:
+  enabled: true
+  accessModes:
+    - ReadWriteOnce #il volume può essere letto e scritto da un solo nodo alla volta
+  accessMode: "ReadWriteOnce"
+  size: 10Gi #dimensione spazio richiesta
+
+
+ingress:
+  enabled: true #autorizza la creazione automatica della risorsa
+  ingressClassName: nginx
+  host: openproject.local
+  path: / #indica il percorso URL di partenza e significa che tutto il traffico a questo diretto deve essere instardato verso il pod di openproject
