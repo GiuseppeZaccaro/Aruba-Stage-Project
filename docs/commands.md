@@ -17,7 +17,7 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
   ```bash
   git branch
 
-- **Creare e spostarsi du un nuovo branch di lavoro**:
+- **Creare e spostarsi su un nuovo branch di lavoro**:
   ```bash
   git checkout -b <categoria>/<nome-branch>
 
@@ -30,7 +30,7 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
   ```bash
   git push -u origin <nome-branch>
 
-- **Unire due branch per portare le modifiche da un branch a uno principale**:
+- **Unire due branch per portare le modifiche da un branch a uno principale. Spostarsi sul branch principale e inserire nel comando il branch da mergare**:
   ```bash
   git merge <nome-branch>
 
