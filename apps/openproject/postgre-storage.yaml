@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: data-openproject-postgresql
+  labels:
+    type: local
+spec:
+  storageClassName: manual
+  capacity:
+    storage: 8Gi
+  accessModes:
+    - ReadWriteOnce
+  hostPath:
+    path: "/data/openproject-postgresql"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-openproject-postgresql
+  # Se installi OpenProject in un namespace dedicato (es. openproject), 
+  # specifica il namespace qui sotto:
+  namespace: openproject
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 8Gi
+  volumeName: data-openproject-postgresql
+  storageClassName: manual
+  volumeMode: Filesystem

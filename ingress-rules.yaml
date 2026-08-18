@@ -1,0 +1,23 @@
+controller: #selettore del demone principale di ingress Nginx
+  image:
+    repository: registry.k8s.io/ingress-nginx/controller
+    tag: "v1.15.1" #fisso la versione dell'immagine per garantire riproducibilità ed evitare un aggiornamento automatico che rompa la compatibilità
+    pullPolicy: IfNotPresent #usa l'immagine della cache del nodo, altrimenti la scarica
+  hostPort: #chiave che permette di legare direttamente le porte del container Docker del nodo su cui il pod è in esecuzione con quelle del pod
+  # così facendo evito di passare per ulteriori routing
+    enabled: true
+  nodeSelector: #posiziono il controller sul control plane e mai sul worker
+    ingress-ready: "true"
+  tolerations: #disabilito la chiave di default che impedirebbe l'allocazione di altri oggetti sul nodo del control-plane
+    - key: "node-role.kubernetes.io/control-plane"
+      operator: "Exists"
+      effect: "NoSchedule"
+  service: #Kind non è un cloud provider e quindi non ha un sistema che può creare un load balancer
+  #lasciando service.type: LoadBalancer il service rimarrebbe sempre in stato pending per la mancanza di un IP reale
+  #quindi la chiave service dice di non creare un load balancer esterno, ma solo un service NodePort o ClusterIp interno 
+    type: NodePort
+  publishService: #disabilito per mancanza di un IP reale. Generalmente scriverei quell'ip in tutte le mie risorse ingress
+  #quindi serve a disabilitare il meccanismo di sincronizzazione dell'IP
+    enabled: false
+  admissionWebhooks: #disabilito per mancanza si certificati SSL/TLS
+    enabled: false

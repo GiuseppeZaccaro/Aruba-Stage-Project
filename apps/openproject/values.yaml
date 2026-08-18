@@ -1,7 +1,7 @@
 openproject:
   https: false
   #nome host primario con cui l'applicazione si aspetta di essere contattata dal browser
-  host: "openproject.local:8000" 
+  host: "openproject.localtest.me:8000" 
 
 
 persistence:
@@ -11,9 +11,25 @@ persistence:
   accessMode: "ReadWriteOnce"
   size: 10Gi #dimensione spazio richiesta
 
+postgresql:
+  auth:
+    user: "user"
+    postgresPassword: "PostgresOpenProject123"
+    password: "userOpenProject123"
+    replicationPassword: "replicationOpenProject123"
+  passwordUpdateJob:
+    enabled: false
+  
+  primary:
+    persistence:
+      existingClaim: "data-openproject-postgresql"
+  readReplicas:
+    persistence:
+      existingClaim: "data-openproject-postgresql"
+    replicaCount: 0
 
 ingress:
   enabled: true #autorizza la creazione automatica della risorsa
   ingressClassName: nginx
-  host: openproject.local
+  host: openproject.localtest.me
   path: / #indica il percorso URL di partenza e significa che tutto il traffico a questo diretto deve essere instardato verso il pod di openproject

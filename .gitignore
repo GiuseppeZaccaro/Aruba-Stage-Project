@@ -13,3 +13,4 @@ kubeconfig
 .env
 *.pem
 *.key
+/data/

@@ -30,6 +30,9 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
   ```bash
   git push -u origin <nome-branch>
 
+- **Unire due branch per portare le modifiche da un branch a uno principale**:
+  ```bash
+  git merge <nome-branch>
 
 ## 2. Gestione Docker e Kind (Infrastruttura)
 
@@ -53,12 +56,18 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
   ```bash
   kind delete cluster --name <nome-cluster>
 
+- **Esecuzione shell script**:
+  ```bash
+  1) chmod +x nome_script.sh
+  2) ./import-images.sh mia-release mia-repo/mio-chart (opzionale il file values)
+
+- **Aggiornare la release di un chart**:
+  ```bash
+  helm upgrade mia-release mia-repo/mio-chart -f nome-file-values
 
 ## 3. Ispezione e troubleshooting del CLuster (kubectl)
 
 ### Flag e opzioni utili (`kubectl`)
-
-
 
 | Flag | Forma Estesa | Descrizione / Utilizzo |
 
