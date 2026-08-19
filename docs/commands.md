@@ -34,6 +34,10 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
   ```bash
   git merge <nome-branch>
 
+- **Scaricare le novità remote e riapplicare i commit locali in cima alla cronologia per mantenere la storia pulita e lineare (da usare quando si effettuando dei commit locali, ma non si hanno scaricate tutte le modifiche del server remoto**:
+  ```bash
+  git pull --rebase origin <nome-branch>
+
 ## 2. Gestione Docker e Kind (Infrastruttura)
 
 - **Vedere tutti i container attivi**:
