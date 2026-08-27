@@ -1,0 +1,19 @@
+apiVersion: argoproj.io/v1alpha1
+kind: EventSource
+metadata:
+  name: openproject-eventsource
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+#istruzioni per la creazione automatica del Service di tipo ClusterIP (valore di default) in modo da avere massima sicurezza
+  service:
+    ports:
+      - port: 12000 #porta su cui il Service risponde all'interno del cluster
+        targetPort: 12000 #porta del container su cui il processo di Argo Events è in ascolto
+  webhook: #interazioni basate su chiamate HTTP Webhook
+    openproject: #nome evento usato poi dal sensor 
+      port: "12000" #porta su cui il web server interno al container apre il socket in ascolto (deve corrispondere a targetPort)
+      endpoint: /notify #URL HTTP
+      method: POST

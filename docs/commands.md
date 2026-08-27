@@ -48,6 +48,23 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
   ```bash
   docker ps -a
 
+- **Impostare il riavvio automatico dei nodi kind**:
+  ```bash
+  docker update --restart=unless-stopped $(docker ps -aq --filter "name=kind-")
+
+- **Scaricare e importare immagini nel cluster**:
+  ```bash
+  docker pull <immagine>:<tag> && docker save <immagine>:<tag> | docker exec -i <nome-nodo> ctr -n k8s.io images import -
+
+  Impostare tra le spec questo:
+   template:
+    container:
+      imagePullPolicy: IfNotPresent
+
+- **Riavviare in sequenza i nodi**:
+  ```bash
+  docker restart <nome-container-control-plane> <nome-container-worker>
+
 - **Vedere tutti i cluster Kind**:
   ```bash
   kind get clusters
@@ -60,16 +77,45 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
   ```bash
   kind delete cluster --name <nome-cluster>
 
+- **Caricare immagini Docker locali direttamente nei nodi kind senza passare da un registry**:
+  ```bash
+  kind load docker-image <immagine:tag> --name <cluster>
+
 - **Esecuzione shell script**:
   ```bash
   1) chmod +x nome_script.sh
   2) ./import-images.sh mia-release mia-repo/mio-chart (opzionale il file values)
 
+## 3. Helm
+- **Gestione repository**:
+  ```bash
+  helm repo add <nome-repo> <url> / helm repo update
+
+- **Installazione release**:
+  ```bash
+  helm install <release> <chart> -f values.yaml -n <ns> --create-namespace
+
+- **Lista di tutte le release installate**:
+  ```bash
+  helm list -A
+
+- **Stato e nota della release**:
+  ```bash
+  helm status <release> -n <ns>
+
+- **Disinstallare release**:
+  ```bash
+  helm uninstall <release> -n <ns>
+
+- **Ispezione dei valori di default di un chart**:
+  ```bash
+  helm show values <repo/chart>
+
 - **Aggiornare la release di un chart**:
   ```bash
   helm upgrade mia-release mia-repo/mio-chart -f nome-file-values
 
-## 3. Ispezione e troubleshooting del CLuster (kubectl)
+## 4. Ispezione e troubleshooting del CLuster (kubectl)
 
 ### Flag e opzioni utili (`kubectl`)
 
@@ -113,6 +159,19 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
   ```bash
   kubectl get svc
 
+- **Verificare stato dei volumi persistenti**:
+  ```bash
+  kubectl get pvc,pv -n <ns>
+
+- **Controllo routing ingress**:
+  ```bash
+  kubectl get ingress -n <ns>
+
+- **Verificare su quale porta ascoltano i container di un Pod**:
+  ```bash
+  kubectl get pod <nome-pod> -n <namespace> -o jsonpath='{.spec.containers[*].ports}'
+
+
 ### Documentazione e schema delle risorse
 
 - **Interrogare il cluster per vedere quali campi accetta ogni singola risorsa**:
@@ -125,6 +184,10 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
   ```bash
   kubectl describe pod -n <nome-namespace> <nome-pod>
 
+- **Visualizzare cronologia ordinata di tutti gli errori ed eventi del namespace**:
+  ```bash
+  kubectl get events -n <ns> --sort-by='.lastTimestamp'
+  
 - **Leggere i log generati da un Pod**:
   ```bash
   kubectl logs -n <nome-namespace> <nome-pod>
@@ -132,5 +195,35 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
 - **Creare un tunnel di rete temporaneo (Port-Forwarding) tra il browser e il container**:
   ```bash
   kubectl port-forward svc/mio-sito-nginx 8080:80 <!-- svc/mio-sito-nginx definisce il punto di arrivo del tunnel (svc + nome svc); 8080:80 mappa la porta locale su quella del container -->
+
+- **Riavvio graduale dei pod senza cancellare i manifest**:
+  ```bash
+  kubectl rollout restart deployment <nome-deployment> -n <namespace>
+
+- **Stream dei log specificando il singolo container**:
+  ```bash
+  kubectl logs -n <namespace> <pod> -c <container> -f
+
+- **Esecuzione comandi diretti nel container (es. curl, sh)**:
+  ```bash
+  kubectl exec -it -n <namespace> <pod> -c <container> -- <comando>
+
+- **Forzare l'eliminazione di pod bloccati**:
+  ```bash
+  kubectl delete pod <nome-pod> -n <namespace> --force --grace-period=0
+
+- **Attendere che tutti i nodi tornino operativi**:
+  ```bash
+  kubectl wait --for=condition=Ready nodes --all --timeout=60s
+
+- **Visualizzare il corpo JSON ricevuto da Openproject**:
+  ```bash
+  kubectl -n argo-events logs -l sensor-name=<nome-sensor> -f
+
+- **Settare una variabile d'ambiente**:
+<--!il comando kubectl set env modifica i Deployment a runtime, ma al primo helm upgrade verrebbero sovrascritti -->
+  ```bash
+  kubectl set env deployment/<nome-deplyment> <nome-variabile>=<valore> -n <namespace>
+
 
 

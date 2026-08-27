@@ -1,0 +1,9 @@
+apiVersion: argoproj.io/v1alpha1
+kind: EventBus
+metadata:
+  name: default #utilizzo il valore "default" perchè in caso di omissione della chiave "eventbusName" 
+  #in un Sensor o EventSource , Argo Events cerca automaticamente un bus chiamato default
+  namespace: argo-events
+spec:
+  jetstream:
+    version: 2.10.10 #"fisso" una versione per mantenere la riproducibilità

@@ -3,6 +3,19 @@ openproject:
   #nome host primario con cui l'applicazione si aspetta di essere contattata dal browser
   host: "openproject.localtest.me:8000" 
 
+#un taint(marchio) viene applicato ad un nodo quando questo entra in uno stato anomale
+#una toleration(tolleranza) viene inserita nel Pod per autorizzarlo a ignorare quel marchio e rimanere in esecuzione
+tolerations:
+  - key: "node.kubernetes.io/unreachable"
+    operator: "Exists"
+    effect: "NoExecute" #la chiave effect definisce l'effetto del taint e 
+                        #il suo valore indica che i pod già attivi sul nodo devono essere sfrattati se non possiedono una tolleranza specifica
+    tolerationSeconds: 600
+  - key: "node.kubernetes.io/not-ready"
+    operator: "Exists"
+    effect: "NoExecute"
+    tolerationSeconds: 600
+  
 
 persistence:
   enabled: true
@@ -27,6 +40,12 @@ postgresql:
     persistence:
       existingClaim: "data-openproject-postgresql"
     replicaCount: 0
+
+environment:
+  # Sblocca le chiamate verso la rete interna Kubernetes
+  OPENPROJECT_SSRF_PROTECTION_IP_ALLOWLIST: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16"
+  # Rende istantaneo l'invio dei webhook al salvataggio
+  OPENPROJECT_JOURNAL_AGGREGATION_TIME_MINUTES: "0"
 
 ingress:
   enabled: true #autorizza la creazione automatica della risorsa
