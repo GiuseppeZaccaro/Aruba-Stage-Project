@@ -1,0 +1,84 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: n8n
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: n8n-postgresql-credentials
+  namespace: n8n
+type: Opaque #accetta coppie chiave-valore arbitrarie
+stringData: #valori in testo chiaro, rispetto a data k8s effettua automaticamente la ocnversione in base64
+  POSTGRES_USER: "n8n"
+  POSTGRES_PASSWORD: "n8nPostgresPassword123" 
+  POSTGRES_DB: "n8n"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: n8n-postgresql
+  namespace: n8n
+spec:
+  selector:
+    app: n8n-postgresql #instrada il traffico a tutti i pod che possiedono questa label
+  ports:
+    - port: 5432
+      targetPort: 5432
+  # ClusterIP di default: raggiungibile solo dentro il cluster, non serve altro
+---
+apiVersion: apps/v1 #controller di workload come Deployment, StatefulSet, DaemonSet
+kind: Deployment
+metadata:
+  name: n8n-postgresql
+  namespace: n8n
+spec:
+  replicas: 1
+  selector:
+    matchLabels: #specifica quali pod appartengono a questo deployment
+      app: n8n-postgresql
+  strategy:
+    type: Recreate
+    # "Recreate" e non "RollingUpdate": con un volume ReadWriteOnce montato da un
+    # solo pod alla volta, un rolling update proverebbe a far partire il nuovo pod
+    # prima di terminare il vecchio e resterebbe bloccato in Pending perché il
+    # volume è già in uso.
+  template: #template del pod
+    metadata:
+      labels:
+        app: n8n-postgresql #assegno la label al pod
+    spec:
+      # Il volume hostPath sul worker è tipicamente di proprietà di root:root.
+      # L'immagine postgres gira con l'utente "postgres" (UID 999): fsGroup fa sì
+      # che il kubelet applichi il group ownership corretto al mount, altrimenti
+      # il container fallisce in avvio con un permission denied sulla data dir.
+      securityContext:
+        fsGroup: 999
+      containers:
+        - name: postgres
+          image: postgres:16
+          ports:
+            - containerPort: 5432
+          envFrom:
+            - secretRef: #prende le chiavi contenute nel secret e le rende disponibili come variabili d'ambiente dentro il container
+                name: n8n-postgresql-credentials
+          env:
+            # Sotto-cartella dedicata, non la radice del mount: se il filesystem
+            # dell'host contiene già una cartella "lost+found",
+            # postgres si rifiuta di fare initdb su una directory non vuota.
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          volumeMounts:
+            - name: postgres-storage #combacia con spec.volumes
+              mountPath: /var/lib/postgresql/data #percorso assoculto nel container
+          resources: #risorse minime garantite
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits: #tetto massimo
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: postgres-storage
+          persistentVolumeClaim: #collega il volume ad una richiesta per garantire che i dati non vengano persi al riavvio
+            claimName: data-n8n-postgresql

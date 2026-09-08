@@ -1,0 +1,62 @@
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: data-n8n-postgresql
+  labels:
+    type: local #etichetta utile per organizzare, filtrare o agganciare risorse tramite selettori
+spec:
+  storageClassName: manual #specifica classe personalizzata per evitare che il cluster utilizzi classi di provisioning dinamico
+  capacity:
+    storage: 8Gi
+  accessModes: #modalità con cui il volume può essere montato dai nodi
+    - ReadWriteOnce
+  hostPath: #dice a k8s di usare direttamente una cartella del file system locale della macchina host (nodo worker) su cui gira il pod
+    path: "/data/n8n-postgresql"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-n8n-postgresql
+  namespace: n8n
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 8Gi
+  volumeName: data-n8n-postgresql
+  storageClassName: manual
+  volumeMode: Filesystem #specifica che il volume deve essere montato come una normale struttura di directory e file e non come dispositivo a blocchi raw
+---
+# --- Dati applicativi di n8n stesso (~/.n8n: chiavi binarie, config locale) ---
+# Necessario anche con Postgres esterno: n8n scrive comunque su questo path
+# file temporanei/binary data a meno di configurare uno storage S3-compatible.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: data-n8n
+  labels:
+    type: local
+spec:
+  storageClassName: manual
+  capacity:
+    storage: 2Gi
+  accessModes:
+    - ReadWriteOnce
+  hostPath:
+    path: "/data/n8n"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: data-n8n
+  namespace: n8n
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi
+  volumeName: data-n8n
+  storageClassName: manual
+  volumeMode: Filesystem

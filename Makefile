@@ -8,6 +8,7 @@ KIND_CONFIG  ?= platform/kind/kind.yaml
 NS_OPENPROJECT ?= openproject
 NS_ARGO_EVENTS  ?= argo-events
 NS_INGRESS_NGINX  ?= ingress-nginx
+NS_GITLAB ?= gitlab
 
 FILTER ?= .
 
@@ -82,7 +83,7 @@ explore-json: ## Mostra TUTTE le coppie chiave-valore del payload (senza _links 
     # la funzione join prende l'array del percorso e lo trasforma in una stringa unendo gli elementi con un punto
     # forzo il grep a scrivere subito le righe per evitare ritardi legati al buffer; -E (extended regular expressions) può tornare utile per pattern più complessi
 	kubectl logs -n $(NS_ARGO_EVENTS) -l sensor-name=$(SENSOR) -f 2>/dev/null \
-	  | jq --unbuffered -r 'select(.triggerType == "Log") | (try (.msg | fromjson | .body) catch null) as $$b | select($$b != null) | "\n════════ [ EVENTO: " + ($$b.action // "N/D") + " ] ════════", ($$b | paths as $$p | select($$p | any(. == "_links" or . == "html" or . == "attachments" or . == "relations" or . == "schema" or . == "customActions" or . == "targetVersions" or . == "fileLinks") | not) | ($$b | getpath($$p)) as $$v | select($$v | type != "object" and type != "array") | "\($$p | join(".")): \($$v)")' \
+	  | jq --unbuffered -r 'select(.triggerType == "Log") | (try (.msg | fromjson | .body) catch null) as $$b | select($$b != null) | "\n════════ [ EVENTO: " + ($$b.action // "N/D") + " ] ════════", ($$b | paths as $$p | select($$p | any(. == "html" or . == "attachments" or . == "relations" or . == "schema" or . == "customActions" or . == "targetVersions" or . == "fileLinks") | not) | ($$b | getpath($$p)) as $$v | select($$v | type != "object" and type != "array") | "\($$p | join(".")): \($$v)")' \
 	  | grep --line-buffered -E "$(or $(FILTER),.)"
 
 azzerare-ritardo-op: ## Azzera il buffer di aggregazione journal (5 min) sui deployment Web e Worker di OpenProject

@@ -52,6 +52,22 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
   ```bash
   docker update --restart=unless-stopped $(docker ps -aq --filter "name=kind-")
 
+- **L'intero comando permette di avere la lista dei container gestiti dal Container Runtime Interface, inclusi quelli in pause e quelli di sistema di Kubernetes. Utile per verificare i container sull'host se non rispondono a kubectl (docker exec serve ad eseguire un comando nel container in esecuzione)**:
+  ```bash
+  docker exec -it <nome-nodo-kind> crictl ps
+
+- **Restituisce il manifesto JSON completo di basso livello (bind mount fisisci, path cgroup per CPU/RAM, capability Linux, PID dei processi host di Linux) e serve a capire dove sono fisicamente mappati i file sull'hard disk dell'host o diagnosticare problemi di permessi del file system**:
+  ```bash
+  docker exec -it <nome-nodo-kind> crictl inspect <id-container>
+
+- **Fornisce una tabella con CPU%, memoria residente e utilizzo di dischi I/O letti direttamente dl runtime del nodo**:
+  ```bash
+  docker exec -it <nome-nodo-kind> crictl stats
+
+- **Il comando docker inspect restituisce l'intero JSON di configurazione e stato a runtime, ma con la sintassi Go-template si possono estrarre selettivamente i campi.**:
+  ```bash
+  docker inspect --format 'Stato: {{.State.Status}} | ExitCode: {{.State.ExitCode}} | OOMKilled: {{.State.OOMKilled}} | Errore: {{.State.Error}}' <nome-o-id-container>
+
 - **Scaricare e importare immagini nel cluster**:
   ```bash
   docker pull <immagine>:<tag> && docker save <immagine>:<tag> | docker exec -i <nome-nodo> ctr -n k8s.io images import -
@@ -203,6 +219,18 @@ Documento di riferimento per la gestione del repository localmente, dell'infrast
 - **Stream dei log specificando il singolo container**:
   ```bash
   kubectl logs -n <namespace> <pod> -c <container> -f
+
+- **Stream dei log specificando il container precedente (utile quando l'istanza appena avviata si trova in CrashLoopBackOff)**:
+  ```bash
+  kubectl logs <nome-pod> -n <namespace> -c <nome-container> --previous
+
+- **Interroga il Metrics Server per mostrare l'utilizzo istantaneo di CPU e memoria suddiviso per ciascun container del pod**:
+  ```bash
+kubectl top pod <nome-pod> -n <namespace> --containers
+
+- **Stampa tutte le variabili d'ambiente caricate permettendo di verificare se password, parametri ecc sono stati popolati correttamente**:
+  ```bash
+kubectl top pod <nome-pod> -n <namespace> --containers
 
 - **Esecuzione comandi diretti nel container (es. curl, sh)**:
   ```bash

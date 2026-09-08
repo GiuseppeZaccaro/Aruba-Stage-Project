@@ -1,0 +1,99 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: openproject-branch-trigger-sensor
+  namespace: argo-events
+spec:
+  template:
+    serviceAccountName: argo-events-sa
+    container:
+      imagePullPolicy: IfNotPresent
+  eventBusName: default
+
+  dependencies:
+    - name: dev-create-branch
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+          - path: body.work_package._embedded.status.name
+            type: string
+            value:
+              - "Confirmed"
+          - path: body.work_package._links.customField1.title
+            type: string
+            value:
+              - "INTEGRATION"
+          - path: body.actor.name
+            type: string
+            comparator: "!="
+            value:
+              - "Automation Bot"
+
+  triggers:
+    - template:
+        name: create-branch
+        conditions: dev-create-branch
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/branch-workflow"
+          method: POST
+          headers:
+            Content-Type: application/json
+          policy:
+            status:
+              allow:
+                - 200
+                - 201
+          payload:
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.work_package.id
+              dest: work_package_id
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.work_package.displayId
+              dest: work_package_display_id
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.work_package.subject
+              dest: subject
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.work_package.lockVersion
+              dest: lock_version
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.work_package._embedded.project.id
+              dest: project_id
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.work_package._embedded.project.identifier
+              dest: project_identifier
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.actor.id
+              dest: actor_id
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.actor.name
+              dest: actor_name
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.work_package._embedded.assignee
+              dest: assignee
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.work_package._embedded.status.name
+              dest: status_name
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.work_package._links.customField3.title
+              dest: release_type
+            - src:
+                dependencyName: dev-create-branch
+                dataKey: body.work_package.customField9
+              dest: path_gitlab

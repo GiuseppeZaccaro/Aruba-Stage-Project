@@ -1,0 +1,227 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: openproject-notifications-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+  eventBusName: default
+
+  circuit: "op-wp-events-human || op-wp-events-bot || op-project-events || op-all-events"
+
+  dependencies:
+    # 1. Modifiche ai task da utenti umani
+    - name: op-wp-events-human
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:created"
+              - "work_package:updated"
+          - path: body.actor.name
+            type: string
+            comparator: "!="
+            value:
+              - "Automation Bot"
+
+    # 2. Modifiche da Automation Bot: scatta SOLO al passaggio "In progress"
+    - name: op-wp-events-bot
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+          - path: body.actor.name
+            type: string
+            value:
+              - "Automation Bot"
+          - path: body.work_package._embedded.status.name
+            type: string
+            value:
+              - "In progress"
+
+    # 3. Notifiche Progetti
+    - name: op-project-events
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "project:created"
+              - "project:updated"
+
+    # 4. Debug stream
+    - name: op-all-events
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+
+  triggers:
+    # Notifica Task per utenti umani
+    - template:
+        name: send-workpackage-notification-human
+        conditions: "op-wp-events-human"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          policy:
+            status:
+              allow:
+                - 200
+                - 204
+          payload:
+            - src:
+                dependencyName: op-wp-events-human
+                dataTemplate: "📋 Task {{ if eq .Input.body.action \"work_package:created\" }}Creato{{ else }}Aggiornato{{ end }}: #{{ .Input.body.work_package.displayId }} - {{ .Input.body.work_package.subject }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: op-wp-events-human
+                dataTemplate: "Stato: **{{ .Input.body.work_package._embedded.status.name }}**"
+              dest: embeds.0.description
+            - src:
+                dependencyName: op-wp-events-human
+                dataTemplate: "{{ if eq .Input.body.action \"work_package:created\" }}3066993{{ else }}3447003{{ end }}"
+              dest: embeds.0.color
+            - src:
+                dependencyName: op-wp-events-human
+                value: "Modificato da"
+              dest: embeds.0.fields.0.name
+            - src:
+                dependencyName: op-wp-events-human
+                dataTemplate: "{{ if .Input.body.actor.name }}{{ .Input.body.actor.name }}{{ else }}Sistema{{ end }}"
+              dest: embeds.0.fields.0.value
+            - src:
+                dependencyName: op-wp-events-human
+                value: "Progetto"
+              dest: embeds.0.fields.1.name
+            - src:
+                dependencyName: op-wp-events-human
+                dataKey: body.work_package._embedded.project.name
+              dest: embeds.0.fields.1.value
+            - src:
+                dependencyName: op-wp-events-human
+                value: "Assegnato a"
+              dest: embeds.0.fields.2.name
+            - src:
+                dependencyName: op-wp-events-human
+                dataTemplate: "{{ if .Input.body.work_package._embedded.assignee }}{{ .Input.body.work_package._embedded.assignee.name }}{{ else }}Non assegnato{{ end }}"
+              dest: embeds.0.fields.2.value
+
+    # Notifica Task per Automation Bot (solo passaggio 'In progress')
+    - template:
+        name: send-workpackage-notification-bot
+        conditions: "op-wp-events-bot"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          policy:
+            status:
+              allow:
+                - 200
+                - 204
+          payload:
+            - src:
+                dependencyName: op-wp-events-bot
+                dataTemplate: "📋 Task Aggiornato: #{{ .Input.body.work_package.displayId }} - {{ .Input.body.work_package.subject }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: op-wp-events-bot
+                dataTemplate: "Stato: **{{ .Input.body.work_package._embedded.status.name }}**"
+              dest: embeds.0.description
+            - src:
+                dependencyName: op-wp-events-bot
+                value: "3447003"
+              dest: embeds.0.color
+            - src:
+                dependencyName: op-wp-events-bot
+                value: "Modificato da"
+              dest: embeds.0.fields.0.name
+            - src:
+                dependencyName: op-wp-events-bot
+                dataTemplate: "{{ if .Input.body.actor.name }}{{ .Input.body.actor.name }}{{ else }}Sistema{{ end }}"
+              dest: embeds.0.fields.0.value
+            - src:
+                dependencyName: op-wp-events-bot
+                value: "Progetto"
+              dest: embeds.0.fields.1.name
+            - src:
+                dependencyName: op-wp-events-bot
+                dataKey: body.work_package._embedded.project.name
+              dest: embeds.0.fields.1.value
+            - src:
+                dependencyName: op-wp-events-bot
+                value: "Assegnato a"
+              dest: embeds.0.fields.2.name
+            - src:
+                dependencyName: op-wp-events-bot
+                dataTemplate: "{{ if .Input.body.work_package._embedded.assignee }}{{ .Input.body.work_package._embedded.assignee.name }}{{ else }}Non assegnato{{ end }}"
+              dest: embeds.0.fields.2.value
+
+    # Notifica Progetti
+    - template:
+        name: send-project-notification
+        conditions: "op-project-events"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          policy:
+            status:
+              allow:
+                - 200
+                - 204
+          payload:
+            - src:
+                dependencyName: op-project-events
+                dataTemplate: "🚀 Progetto {{ if eq .Input.body.action \"project:created\" }}Creato{{ else }}Aggiornato{{ end }}: {{ .Input.body.project.name }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: op-project-events
+                dataTemplate: "{{ if .Input.body.project.description.raw }}{{ .Input.body.project.description.raw }}{{ else }}Nessuna descrizione presente{{ end }}"
+              dest: embeds.0.description
+            - src:
+                dependencyName: op-project-events
+                value: "15105570"
+              dest: embeds.0.color
+            - src:
+                dependencyName: op-project-events
+                value: "Identificativo"
+              dest: embeds.0.fields.0.name
+            - src:
+                dependencyName: op-project-events
+                dataKey: body.project.identifier
+              dest: embeds.0.fields.0.value
+            - src:
+                dependencyName: op-project-events
+                value: "Eseguito da"
+              dest: embeds.0.fields.1.name
+            - src:
+                dependencyName: op-project-events
+                dataTemplate: "{{ if .Input.body.actor.name }}{{ .Input.body.actor.name }}{{ else }}Sistema{{ end }}"
+              dest: embeds.0.fields.1.value
+
+    # Debug Log
+    - template:
+        name: debug-log-payload
+        conditions: "op-all-events"
+        log: {}

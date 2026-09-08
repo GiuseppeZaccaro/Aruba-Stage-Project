@@ -1,0 +1,69 @@
+config: #istruisce n8n a usare PostgreSQl anzichè SQLite (predefinito)
+  database:
+    type: postgresdb
+    postgresdb:
+      host: n8n-postgresql.n8n.svc.cluster.local #indirizzo di rete per raggiungere il db (<nome servizio>.<namespace>.svc.cluster.local)
+      port: 5432
+      database: n8n
+      user: n8n
+  generic:
+    timezone: "Europe/Rome" #imposta il fuso orario di n8n, importante per i workflow pianificati
+  host: "n8n.localtest.me"
+  port: 5678
+  protocol: http
+
+secret:
+  database:
+    postgresdb:
+      password: "n8nPostgresPassword123"   # deve combaciare col Secret n8n-postgresql-credentials
+
+# Variabile critica: se non fissata, ogni redeploy del pod rigenera la chiave
+# e tutte le credenziali (GitLab, OpenProject, Discord) salvate nella UI
+# diventano illeggibili. Generala una volta con: openssl rand -hex 24
+extraEnv:
+  N8N_ENCRYPTION_KEY: "bbad209f43c418a703cda1553b00cffcabc04f4d5ffb6391"
+
+# senza questo il browser rifiuta di inviare/salvare su una connessione HTTP non cifrata 
+# perchè n8n imposta il cookie di sessione col flag SECURE
+  N8N_SECURE_COOKIE: "false"
+
+  # Abilita la lettura dell'oggetto $env all'interno dei nodi Code
+  N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+
+
+extraEnvSecrets:
+  GITLAB_ARUBA_TOKEN:
+    name: gitlab-api-token
+    key: token
+
+podSecurityContext:
+  fsGroup: 1000 #definisce privilegi di sicurezza per i container del pod 
+  # utilizza 1000 perchè l'immagine ufficiale di n8n esegue l'applicazione con l'utente non root e senza questa direttiva
+  # non avrebbe i permessi di scrittura sulla directory montata /data/n8n creata dall'host
+
+persistence:
+  enabled: true 
+  type: existing #dice ad Helm di non creare un nuovo PVC ma di riutilizzare uno già esistente nel namespace
+  existingClaim: data-n8n #specifica del nome
+  accessModes:
+    - ReadWriteOnce
+  size: 2Gi
+
+# comportamento coerente sul resto del cluster in caso di nodo temporaneamente unreachable/not-ready.
+tolerations:
+  - key: "node.kubernetes.io/unreachable"
+    operator: "Exists"
+    effect: "NoExecute"
+    tolerationSeconds: 600
+  - key: "node.kubernetes.io/not-ready"
+    operator: "Exists"
+    effect: "NoExecute"
+    tolerationSeconds: 600
+
+ingress:
+  enabled: true
+  className: nginx
+  hosts:
+    - host: n8n.localtest.me
+      paths:
+        - /

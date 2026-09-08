@@ -1,0 +1,17 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: gitlab-eventsource-ingress
+  namespace: argo-events
+spec:
+  ingressClassName: nginx
+  rules:
+    - http:
+        paths:
+          - path: /gitlab-events
+            pathType: Prefix
+            backend:
+              service:
+                name: gitlab-eventsource-eventsource-svc
+                port:
+                  number: 12000

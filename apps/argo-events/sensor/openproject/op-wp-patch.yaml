@@ -1,0 +1,81 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: op-wp-update
+  namespace: argo-events
+spec:
+  template:
+    serviceAccountName: argo-events-sa
+    container:
+      env: 
+        - name: LOG_LEVEL
+          value: "debug"
+      imagePullPolicy: IfNotPresent
+  eventBusName: default
+
+  dependencies:
+    - name: branch-creation
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.status
+            type: string
+            value:
+              - "success"
+
+  triggers:
+    # 1. Cambio Stato a 'In progress' (Stato 7)
+    - template:
+        name: updateStatusFromConfirmedToInProgress
+        conditions: branch-creation
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          parameters:
+            - src:
+                dependencyName: branch-creation
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: branch-creation
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: branch-creation
+                value: "/api/v3/statuses/7"
+              dest: _links.status.href
+
+    # 2. Scrittura commento nell'Attività
+    - template:
+        name: addComment
+        conditions: branch-creation
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          parameters:
+            - src:
+                dependencyName: branch-creation
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: branch-creation
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: branch-creation
+                value: "Stato aggiornato a In Progress automaticamente via Argo Events."
+              dest: comment.raw

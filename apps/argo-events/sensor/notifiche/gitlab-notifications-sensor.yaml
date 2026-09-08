@@ -1,0 +1,87 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: gitlab-notifications-sensor
+  namespace: argo-events
+spec:
+  template:
+    serviceAccountName: argo-events-sa
+    container:
+      imagePullPolicy: IfNotPresent
+  eventBusName: default
+
+  dependencies:
+    - name: branch-creation
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.status
+            type: string
+            value:
+              - "success"
+
+  triggers:
+    - template:
+        name: notificaCreazioneBranch
+        conditions: branch-creation
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          tls:
+            insecureSkipVerify: true
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: branch-creation
+                value: "GitLab & Argo Events"
+              dest: username
+            - src:
+                dependencyName: branch-creation
+                value: "🚀 Nuovo Branch Creato con Successo"
+              dest: embeds.0.title
+            - src:
+                dependencyName: branch-creation
+                value: "5763719"
+              dest: embeds.0.color
+
+            # Campo 1: Nome Branch
+            - src:
+                dependencyName: branch-creation
+                value: "Nome Branch"
+              dest: embeds.0.fields.0.name
+            - src:
+                dependencyName: branch-creation
+                dataKey: body.branch_name
+              dest: embeds.0.fields.0.value
+
+            # Campo 2: Repository / URL GitLab
+            - src:
+                dependencyName: branch-creation
+                value: "Repository / URL GitLab"
+              dest: embeds.0.fields.1.name
+            - src:
+                dependencyName: branch-creation
+                dataKey: body.branch_url
+              dest: embeds.0.fields.1.value
+
+            # Campo 3: Autore
+            - src:
+                dependencyName: branch-creation
+                value: "Autore"
+              dest: embeds.0.fields.2.name
+            - src:
+                dependencyName: branch-creation
+                dataKey: body.author
+              dest: embeds.0.fields.2.value
+
+            # Campo 4: Work Package ID
+            - src:
+                dependencyName: branch-creation
+                value: "Work Package ID"
+              dest: embeds.0.fields.3.name
+            - src:
+                dependencyName: branch-creation
+                dataKey: body.work_package_id
+              dest: embeds.0.fields.3.value
