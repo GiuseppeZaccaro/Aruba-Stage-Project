@@ -1,0 +1,211 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: notifica-failure-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+  eventBusName: default
+
+  circuit: "wrongRule || wrongAssignee || wrongStatusTransition || wrongGitLabToken || branchCreationFailure"
+
+  dependencies:
+  
+    - name: wrongStatusTransition
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.failure_reasons.isNewToConfirmed
+            type: bool
+            value: 
+              - "false"
+
+    - name: wrongAssignee
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.failure_reasons.isAssignee
+            type: bool
+            value: 
+              - "false"
+
+    - name: wrongRule
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.failure_reasons.isDeveloper
+            type: bool
+            value: 
+              - "false"
+
+    - name: wrongGitLabToken
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.is_valid
+            type: string
+            value: 
+              - "false"
+
+    - name: branchCreationFailure
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.status
+            type: string
+            value:
+              - "failure"
+
+  triggers:
+   
+    - template:
+        name: isNotNewToConfirmed
+        conditions: "wrongStatusTransition"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          policy:
+            status:
+              allow:
+                - 200
+                - 204
+          payload:
+            - src:
+                dependencyName: wrongStatusTransition
+                value: "Condizioni non sufficienti per la creazione del branch"
+              dest: embeds.0.title
+            - src:
+                dependencyName: wrongStatusTransition
+                dataTemplate: "L'utente **{{ .Input.body.actor_name }}** ha tentato di creare il branch per il task **{{ .Input.body.subject }}** (#{{ .Input.body.work_package_id }}), ma l'operazione è stata bloccata a causa di una **TRANSIZIONE DI STATO ERRATA**."
+              dest: embeds.0.description
+            - src:
+                dependencyName: wrongStatusTransition
+                value: "15158332"  # Rosso
+              dest: embeds.0.color
+
+    - template:
+        name: isNotAssignee
+        conditions: "wrongAssignee"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          policy:
+            status:
+              allow:
+                - 200
+                - 204
+          payload:
+            - src:
+                dependencyName: wrongAssignee
+                value: "Condizioni non sufficienti per la creazione del branch"
+              dest: embeds.0.title
+            - src:
+                dependencyName: wrongAssignee
+                dataTemplate: "L'utente **{{ .Input.body.actor_name }}** ha tentato di creare il branch per il task **{{ .Input.body.subject }}** (#{{ .Input.body.work_package_id }}), ma l'operazione è stata bloccata poiché risulta **NON ASSIGNEE**."
+              dest: embeds.0.description
+            - src:
+                dependencyName: wrongAssignee
+                value: "15158332"  # Rosso
+              dest: embeds.0.color
+
+    - template:
+        name: isNotDeveloper
+        conditions: "wrongRule"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          policy:
+            status:
+              allow:
+                - 200
+                - 204
+          payload:
+            - src:
+                dependencyName: wrongRule
+                value: "Condizioni non sufficienti per la creazione del branch"
+              dest: embeds.0.title
+            - src:
+                dependencyName: wrongRule
+                dataTemplate: "L'utente **{{ .Input.body.actor_name }}** ha tentato di creare il branch per il task **{{ .Input.body.subject }}** (#{{ .Input.body.work_package_id }}), ma l'operazione è stata bloccata a causa di un **RUOLO ERRATO**."
+              dest: embeds.0.description
+            - src:
+                dependencyName: wrongRule
+                value: "15158332"  # Rosso
+              dest: embeds.0.color
+
+    - template:
+        name: invalidToken
+        conditions: "wrongGitLabToken"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          policy:
+            status:
+              allow:
+                - 200
+                - 204
+          payload:
+            - src:
+                dependencyName: wrongGitLabToken
+                value: "Token GitLab non valido o assente"
+              dest: embeds.0.title
+            - src:
+                dependencyName: wrongGitLabToken
+                dataTemplate: "Task **{{ .Input.body.subject }}** ({{ .Input.body.work_package_id }}): {{ .Input.body.error_message }}"
+              dest: embeds.0.description
+            - src:
+                dependencyName: wrongGitLabToken
+                value: "15158332"  # Rosso
+              dest: embeds.0.color
+
+    - template:
+        name: branchCreationFailed
+        conditions: "branchCreationFailure"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          policy:
+            status:
+              allow:
+                - 200
+                - 204
+          payload:
+            - src:
+                dependencyName: branchCreationFailure
+                value: "BRANCH CREATION FAILED"
+              dest: embeds.0.title
+            - src:
+                dependencyName: branchCreationFailure
+                dataTemplate: "{{ .Input.body.error_message }}"
+              dest: embeds.0.description
+            - src:
+                dependencyName: branchCreationFailure
+                value: "15158332"  # Rosso
+              dest: embeds.0.color
