@@ -1,0 +1,95 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: rejection-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+  eventBusName: default
+
+  dependencies:
+    - name: wrongConfiguration
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data: 
+          - path: body.validation.is_valid
+            type: string
+            value: 
+              - "false"
+
+  triggers:
+    - template: 
+        name: setRejectedStatus
+        conditions: wrongConfiguration
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          parameters:
+            - src:
+                dependencyName: wrongConfiguration
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: wrongConfiguration
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: wrongConfiguration
+                value: "/api/v3/statuses/14"
+              dest: _links.status.href
+
+    - template: 
+        name: rejectionNotification
+        conditions: wrongConfiguration
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: wrongConfiguration
+                value: "Work Package Rifiutato"
+              dest: embeds.0.title
+            - src:
+                dependencyName: wrongConfiguration
+                dataKey: body.validation.rejection_message
+              dest: embeds.0.description
+
+    - template:
+        name: addRejectionComment
+        conditions: wrongConfiguration
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          parameters:
+            - src:
+                dependencyName: wrongConfiguration
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: wrongConfiguration
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: wrongConfiguration
+                dataKey: body.validation.rejection_message
+              dest: comment.raw

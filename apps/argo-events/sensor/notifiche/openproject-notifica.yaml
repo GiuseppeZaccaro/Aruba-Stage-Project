@@ -219,6 +219,25 @@ spec:
                 dependencyName: op-project-events
                 dataTemplate: "{{ if .Input.body.actor.name }}{{ .Input.body.actor.name }}{{ else }}Sistema{{ end }}"
               dest: embeds.0.fields.1.value
+            - src:
+                dependencyName: op-project-events
+                value: "Ambienti Abilitati"
+              dest: embeds.0.fields.2.name
+            - src:
+                dependencyName: op-project-events
+                dataTemplate: >-
+                  {{- if .Input.body.project._links.customField11 -}}
+                    {{- if kindIs "slice" .Input.body.project._links.customField11 -}}
+                      {{- range $i, $el := .Input.body.project._links.customField11 -}}
+                        {{- if $i }}, {{ end -}}`{{ $el.title }}`
+                      {{- end -}}
+                    {{- else -}}
+                      `{{ .Input.body.project._links.customField11.title }}`
+                    {{- end -}}
+                  {{- else -}}
+                    *Nessun ambiente specificato*
+                  {{- end -}}
+              dest: embeds.0.fields.2.value
 
     # Debug Log
     - template:

@@ -1,0 +1,38 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata: 
+  name: wp-validation-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+  eventBusName: default
+
+  dependencies:
+    - name: check-ambiente
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:created"
+              - "work_package:updated"
+
+  triggers:
+    
+    - template:
+        name: corrispondenzaRuoloAmbiente
+        conditions: check-ambiente
+        http: 
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/wp-validation"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: check-ambiente
+                dataKey: body
+              dest: body  

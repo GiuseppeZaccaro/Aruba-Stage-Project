@@ -33,6 +33,7 @@ spec:
             comparator: "!="
             value:
               - "Automation Bot"
+              - "admin"
 
   triggers:
     - template:
