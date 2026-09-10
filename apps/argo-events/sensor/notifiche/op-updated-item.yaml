@@ -1,0 +1,164 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: n8n-to-discord-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+  eventBusName: default
+
+  circuit: "n8n-wp-enriched || n8n-project-enriched"
+
+  dependencies:
+    # 1. Notifica Task Arricchita da n8n
+    - name: n8n-wp-enriched
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "wp_notification_enriched"
+
+    # 2. Notifica Progetto Arricchita da n8n
+    - name: n8n-project-enriched
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "project_notification_enriched"
+
+  triggers:
+    - template:
+        name: sendDiscordEnrichedNotification
+        conditions: "n8n-wp-enriched"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          policy:
+            status:
+              allow:
+                - 200
+                - 204
+          payload:
+            - src:
+                dependencyName: n8n-wp-enriched
+                dataTemplate: "📋 Task Aggiornato: #{{ .Input.body.work_package_id }} - {{ .Input.body.subject }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: n8n-wp-enriched
+                dataTemplate: "Stato corrente: **{{ .Input.body.current_status }}**"
+              dest: embeds.0.description
+            - src:
+                dependencyName: n8n-wp-enriched
+                value: "3447003" # Blu Discord
+              dest: embeds.0.color
+            
+            # Campo 0: Modifiche effettive (Diff)
+            - src:
+                dependencyName: n8n-wp-enriched
+                value: "Modifiche apportate"
+              dest: embeds.0.fields.0.name
+            - src:
+                dependencyName: n8n-wp-enriched
+                dataKey: body.changes
+              dest: embeds.0.fields.0.value
+
+            # Campo 1: Autore reale
+            - src:
+                dependencyName: n8n-wp-enriched
+                value: "Modificato da"
+              dest: embeds.0.fields.1.name
+            - src:
+                dependencyName: n8n-wp-enriched
+                dataKey: body.actor
+              dest: embeds.0.fields.1.value
+
+            # Campo 2: Commento / Note
+            - src:
+                dependencyName: n8n-wp-enriched
+                value: "Commento"
+              dest: embeds.0.fields.2.name
+            - src:
+                dependencyName: n8n-wp-enriched
+                dataKey: body.comment
+              dest: embeds.0.fields.2.value
+
+            # Campo 3: Progetto
+            - src:
+                dependencyName: n8n-wp-enriched
+                value: "Progetto"
+              dest: embeds.0.fields.3.name
+            - src:
+                dependencyName: n8n-wp-enriched
+                dataKey: body.project_name
+              dest: embeds.0.fields.3.value
+
+    - template:
+        name: sendDiscordProjectEnrichedNotification
+        conditions: "n8n-project-enriched"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          policy:
+            status:
+              allow:
+                - 200
+                - 204
+          payload:
+            - src:
+                dependencyName: n8n-project-enriched
+                dataTemplate: "⚙️ Configurazione Progetto Aggiornata: {{ .Input.body.project_name }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: n8n-project-enriched
+                dataKey: body.description
+              dest: embeds.0.description
+            - src:
+                dependencyName: n8n-project-enriched
+                value: "15105570" # Arancione / Settings
+              dest: embeds.0.color
+            
+            # Campo 0: Identificativo
+            - src:
+                dependencyName: n8n-project-enriched
+                value: "Identificativo"
+              dest: embeds.0.fields.0.name
+            - src:
+                dependencyName: n8n-project-enriched
+                dataKey: body.identifier
+              dest: embeds.0.fields.0.value
+
+            # Campo 1: Autore
+            - src:
+                dependencyName: n8n-project-enriched
+                value: "Modificato da"
+              dest: embeds.0.fields.1.name
+            - src:
+                dependencyName: n8n-project-enriched
+                dataKey: body.actor
+              dest: embeds.0.fields.1.value
+
+            # Campo 2: Ambienti Abilitati
+            - src:
+                dependencyName: n8n-project-enriched
+                value: "Ambienti Abilitati"
+              dest: embeds.0.fields.2.name
+            - src:
+                dependencyName: n8n-project-enriched
+                dataKey: body.environments
+              dest: embeds.0.fields.2.value

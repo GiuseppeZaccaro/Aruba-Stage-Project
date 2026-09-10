@@ -1,0 +1,188 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: openproject-notifications-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+  eventBusName: default
+
+  circuit: "op-wp-created || op-wp-updated || op-project-created || op-project-updated || op-all-events"
+
+  dependencies:
+    - name: op-wp-created
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:created"
+
+    - name: op-wp-updated
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+
+    - name: op-project-created
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "project:created"
+
+    - name: op-project-updated
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "project:updated"
+
+    - name: op-all-events
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+
+  triggers:
+    - template:
+        name: send-wp-created-discord
+        conditions: "op-wp-created"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: op-wp-created
+                dataTemplate: "📋 Nuovo Task Creato: #{{ .Input.body.work_package.displayId }} - {{ .Input.body.work_package.subject }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: op-wp-created
+                dataTemplate: "Stato iniziale: **{{ .Input.body.work_package._embedded.status.name }}**"
+              dest: embeds.0.description
+            - src:
+                dependencyName: op-wp-created
+                value: "3066993" # Verde
+              dest: embeds.0.color
+            - src:
+                dependencyName: op-wp-created
+                value: "Creato da"
+              dest: embeds.0.fields.0.name
+            - src:
+                dependencyName: op-wp-created
+                dataTemplate: "{{ if .Input.body.actor.name }}{{ .Input.body.actor.name }}{{ else }}Sistema{{ end }}"
+              dest: embeds.0.fields.0.value
+            - src:
+                dependencyName: op-wp-created
+                value: "Progetto"
+              dest: embeds.0.fields.1.name
+            - src:
+                dependencyName: op-wp-created
+                dataKey: body.work_package._embedded.project.name
+              dest: embeds.0.fields.1.value
+
+    - template:
+        name: forward-wp-updated-to-n8n
+        conditions: "op-wp-updated"
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/notifiche-updated"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: op-wp-updated
+                dataKey: body
+              dest: body
+
+    - template:
+        name: send-project-created-notification
+        conditions: "op-project-created"
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: op-project-created
+                dataTemplate: "🚀 Nuovo Progetto Inizializzato: {{ .Input.body.project.name }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: op-project-created
+                dataTemplate: "{{ if .Input.body.project.description.raw }}{{ .Input.body.project.description.raw }}{{ else }}*Nessuna descrizione specificata*{ end }}"
+              dest: embeds.0.description
+            - src:
+                dependencyName: op-project-created
+                value: "5763719" # Verde Smeraldo / Successo
+              dest: embeds.0.color
+            - src:
+                dependencyName: op-project-created
+                value: "Identificativo Progetto"
+              dest: embeds.0.fields.0.name
+            - src:
+                dependencyName: op-project-created
+                dataKey: body.project.identifier
+              dest: embeds.0.fields.0.value
+            - src:
+                dependencyName: op-project-created
+                value: "Creato da"
+              dest: embeds.0.fields.1.name
+            - src:
+                dependencyName: op-project-created
+                dataTemplate: "{{ if .Input.body.actor.name }}{{ .Input.body.actor.name }}{{ else }}Sistema{{ end }}"
+              dest: embeds.0.fields.1.value
+            - src:
+                dependencyName: op-project-created
+                value: "Ambienti Abilitati"
+              dataTemplate: >-
+                {{- if .Input.body.project._links.customField11 -}}
+                  {{- if kindIs "slice" .Input.body.project._links.customField11 -}}
+                    {{- range $i, $el := .Input.body.project._links.customField11 -}}
+                      {{- if $i }}, {{ end -}}`{{ $el.title }}`
+                    {{- end -}}
+                  {{- else -}}
+                    `{{ .Input.body.project._links.customField11.title }}`
+                  {{- end -}}
+                {{- else -}}
+                  *Nessun ambiente specificato*
+                {{- end -}}
+              dest: embeds.0.fields.2.value
+
+    - template:
+        name: forward-project-updated-to-n8n
+        conditions: "op-project-updated"
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/notifiche-updated"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: op-project-updated
+                dataKey: body
+              dest: body
+
+    # --- DEBUG LOG ---
+    - template:
+        name: debug-log-payload
+        conditions: "op-all-events"
+        log: {}
