@@ -29,7 +29,11 @@ extraEnv:
 
   # Abilita la lettura dell'oggetto $env all'interno dei nodi Code
   N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+  
+  WEBHOOK_URL: "http://n8n.localtest.me:8000/"
 
+  N8N_ENDPOINT_WEBHOOK: "webhook"
+  N8N_ENDPOINT_WEBHOOK_TEST: "webhook-test"
 
 extraEnvSecrets:
   GITLAB_ARUBA_TOKEN:
