@@ -8,6 +8,8 @@ spec:
     container:
       imagePullPolicy: IfNotPresent
   
+  circuit: "buildCompleted || addCommentRequested"
+
   dependencies:
     - name: buildCompleted
       eventSourceName: n8n-eventsource
@@ -18,6 +20,16 @@ spec:
             type: string
             value:
               - "gitlab_build_completed"
+      
+    - name: addCommentRequested
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data: 
+          - path: body.event_type
+            type: string
+            value:
+              - "gitlab_build_add_comment"
 
   triggers:
     - template:
@@ -45,3 +57,128 @@ spec:
                 dependencyName: buildCompleted
                 dataKey: body.image_tag
               dest: customField7
+
+    - template:
+        name: addBuildComment
+        conditions: addCommentRequested
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          parameters:
+            - src:
+                dependencyName: addCommentRequested
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: addCommentRequested
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: addCommentRequested
+                dataTemplate: >-
+                  **Build completata**
+                  - **Repository:** `{{ .Input.body.repo }}`
+                  - **Branch:** `{{ .Input.body.branch_name }}`
+                  - **Nuova Immagine:** `{{ .Input.body.image_tag }}`
+                  - **GitLab Pipeline:** [#{{ .Input.body.gitlab_pipeline_id }}]({{ .Input.body.gitlab_pipeline_url }})
+              dest: comment.raw
+
+    - template:
+        name: sendDiscordBuildNotification
+        conditions: buildCompleted
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: buildCompleted
+                dataTemplate: "Nuova Build Rilasciata — WP #{{ .Input.body.work_package_id }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: buildCompleted
+                dataKey: body.gitlab_pipeline_url
+              dest: embeds.0.url
+            - src:
+                dependencyName: buildCompleted
+                value: "La pipeline di GitLab ha compilato la nuova immagine e aggiornato il Work Package."
+              dest: embeds.0.description
+            - src:
+                dependencyName: buildCompleted
+                value: "3066993"
+              dest: embeds.0.color
+            
+            - src:
+                dependencyName: buildCompleted
+                value: "Work Package"
+              dest: embeds.0.fields.0.name
+            - src:
+                dependencyName: buildCompleted
+                dataTemplate: "#{{ .Input.body.work_package_id }}"
+              dest: embeds.0.fields.0.value
+            - src:
+                dependencyName: buildCompleted
+                value: "true"
+              dest: embeds.0.fields.0.inline
+
+            - src:
+                dependencyName: buildCompleted
+                value: "Branch"
+              dest: embeds.0.fields.1.name
+            - src:
+                dependencyName: buildCompleted
+                dataTemplate: "`{{ .Input.body.branch_name }}`"
+              dest: embeds.0.fields.1.value
+            - src:
+                dependencyName: buildCompleted
+                value: "true"
+              dest: embeds.0.fields.1.inline
+
+            - src:
+                dependencyName: buildCompleted
+                value: "Repository"
+              dest: embeds.0.fields.2.name
+            - src:
+                dependencyName: buildCompleted
+                dataTemplate: "`{{ .Input.body.repo }}`"
+              dest: embeds.0.fields.2.value
+            - src:
+                dependencyName: buildCompleted
+                value: "false"
+              dest: embeds.0.fields.2.inline
+
+            - src:
+                dependencyName: buildCompleted
+                value: "Tag Immagine Generato"
+              dest: embeds.0.fields.3.name
+            - src:
+                dependencyName: buildCompleted
+                dataTemplate: "`{{ .Input.body.image_tag }}`"
+              dest: embeds.0.fields.3.value
+            - src:
+                dependencyName: buildCompleted
+                value: "false"
+              dest: embeds.0.fields.3.inline
+
+            - src:
+                dependencyName: buildCompleted
+                value: "GitLab Pipeline"
+              dest: embeds.0.fields.4.name
+            - src:
+                dependencyName: buildCompleted
+                dataTemplate: "[#{{ .Input.body.gitlab_pipeline_id }} (Apri su GitLab)]({{ .Input.body.gitlab_pipeline_url }})"
+              dest: embeds.0.fields.4.value
+            - src:
+                dependencyName: buildCompleted
+                value: "false"
+              dest: embeds.0.fields.4.inline

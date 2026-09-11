@@ -20,6 +20,16 @@ spec:
             value: 
               - "false"
 
+    - name: rejectionCommentRequested
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "wp_validation_add_comment" 
+
   triggers:
     - template: 
         name: setRejectedStatus
@@ -69,7 +79,7 @@ spec:
 
     - template:
         name: addRejectionComment
-        conditions: wrongConfiguration
+        conditions: rejectionCommentRequested
         http:
           url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
           method: POST
@@ -79,17 +89,17 @@ spec:
             Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
           parameters:
             - src:
-                dependencyName: wrongConfiguration
+                dependencyName: rejectionCommentRequested
                 dataKey: body.work_package_id
               dest: url
               operation: append
             - src:
-                dependencyName: wrongConfiguration
+                dependencyName: rejectionCommentRequested
                 value: "/activities"
               dest: url
               operation: append
           payload:
             - src:
-                dependencyName: wrongConfiguration
+                dependencyName: rejectionCommentRequested
                 dataKey: body.validation.rejection_message
               dest: comment.raw

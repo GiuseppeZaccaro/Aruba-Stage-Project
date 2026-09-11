@@ -128,7 +128,7 @@ spec:
               dest: embeds.0.title
             - src:
                 dependencyName: op-project-created
-                dataTemplate: "{{ if .Input.body.project.description.raw }}{{ .Input.body.project.description.raw }}{{ else }}*Nessuna descrizione specificata*{ end }}"
+                dataTemplate: "{{ if .Input.body.project.description.raw }}{{ .Input.body.project.description.raw }}{{ else }}*Nessuna descrizione specificata*{{ end }}"
               dest: embeds.0.description
             - src:
                 dependencyName: op-project-created

@@ -33,6 +33,11 @@ spec:
             comparator: "!="
             value:
               - "Automation Bot"
+          
+          - path: body.actor.name
+            type: string
+            comparator: "!="
+            value:
               - "admin"
 
   triggers:

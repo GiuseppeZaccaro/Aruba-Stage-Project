@@ -24,6 +24,16 @@ spec:
             value:
               - "success"
 
+    - name: branchCommentRequested
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "branch_created_add_comment"
+
   triggers:
     # 1. Cambio Stato a 'In progress' (Stato 7)
     - template:
@@ -55,7 +65,7 @@ spec:
     # 2. Scrittura commento nell'Attività
     - template:
         name: addComment
-        conditions: branch-creation
+        conditions: branchCommentRequested
         http:
           url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
           method: POST
@@ -65,17 +75,17 @@ spec:
             Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
           parameters:
             - src:
-                dependencyName: branch-creation
+                dependencyName: branchCommentRequested
                 dataKey: body.work_package_id
               dest: url
               operation: append
             - src:
-                dependencyName: branch-creation
+                dependencyName: branchCommentRequested
                 value: "/activities"
               dest: url
               operation: append
           payload:
             - src:
-                dependencyName: branch-creation
+                dependencyName: branchCommentRequested
                 value: "Stato aggiornato a In Progress automaticamente via Argo Events."
               dest: comment.raw
