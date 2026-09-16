@@ -10,16 +10,18 @@ spec:
   eventBusName: default
 
   dependencies:
+    # 1. Ticket non valido -> Scarto e notifica
     - name: wrongConfiguration
       eventSourceName: n8n-eventsource
       eventName: n8n
       filters:
         data: 
           - path: body.validation.is_valid
-            type: string
+            type: bool
             value: 
               - "false"
 
+    # 2. Richiesta inserimento commento di scarto
     - name: rejectionCommentRequested
       eventSourceName: n8n-eventsource
       eventName: n8n
@@ -28,9 +30,32 @@ spec:
           - path: body.event_type
             type: string
             value:
-              - "wp_validation_add_comment" 
+              - "wp_validation_add_comment"
+
+    # 3. Handover QA -> Promozione target ad ambiente TEST
+    - name: promoteToTest
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "promote_target_to_test"
+
+    # 4. Inserimento commento avvenuto Handover
+    - name: promoteCommentRequested
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "promote_add_comment"
 
   triggers:
+    # --- FLUSSO REJECTED (wrongConfiguration) ---
     - template: 
         name: setRejectedStatus
         conditions: wrongConfiguration
@@ -74,9 +99,14 @@ spec:
               dest: embeds.0.title
             - src:
                 dependencyName: wrongConfiguration
+                value: "15158332"
+              dest: embeds.0.color
+            - src:
+                dependencyName: wrongConfiguration
                 dataKey: body.validation.rejection_message
               dest: embeds.0.description
 
+    # --- FLUSSO COMMENTO REJECTED (rejectionCommentRequested) ---
     - template:
         name: addRejectionComment
         conditions: rejectionCommentRequested
@@ -102,4 +132,83 @@ spec:
             - src:
                 dependencyName: rejectionCommentRequested
                 dataKey: body.validation.rejection_message
+              dest: comment.raw
+
+    # --- FLUSSO HANDOVER: UPDATE TARGET & DISCORD (promoteToTest) ---
+    - template:
+        name: updateTargetEnvironmentToTest
+        conditions: promoteToTest
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          parameters:
+            - src:
+                dependencyName: promoteToTest
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: promoteToTest
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: promoteToTest
+                value: "/api/v3/custom_options/1"
+              dest: _links.customField1.href
+
+    - template:
+        name: notifyHandoverSuccess
+        conditions: promoteToTest
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: promoteToTest
+                dataTemplate: "Handover QA: Ambiente promosso a TEST — WP #{{ .Input.body.work_package_id }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: promoteToTest
+                value: "3066993"
+              dest: embeds.0.color
+            - src:
+                dependencyName: promoteToTest
+                dataTemplate: "Il task #{{ .Input.body.work_package_id }} in stato Ready to test è stato preso in carico da un membro QA. L'ambiente target è stato aggiornato automaticamente a TEST."
+              dest: embeds.0.description
+
+    # --- FLUSSO HANDOVER: COMMENTO ATTIVITÀ (promoteCommentRequested) ---
+    - template:
+        name: addHandoverComment
+        conditions: promoteCommentRequested
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          parameters:
+            - src:
+                dependencyName: promoteCommentRequested
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: promoteCommentRequested
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: promoteCommentRequested
+                dataKey: body.comment
               dest: comment.raw

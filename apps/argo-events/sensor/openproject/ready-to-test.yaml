@@ -26,11 +26,28 @@ spec:
             value:
               - "Ready to test"
 
+          - path: body.work_package._links.customField1.title
+            type: string
+            value:
+              - "INTEGRATION"
+
+          - path: body.work_package.customField13
+            type: string
+            template: "{{ if eq (printf \"%v\" .Input) \"true\" }}true{{ else }}false{{ end }}"
+            value:
+              - "false"
+
           - path: body.work_package.customField7
             type: string
+            template: "{{ ne (printf \"%v\" .Input) \"\" }}"
+            value:
+              - "true"
+
+          - path: body.actor.id
+            type: number
             comparator: "!="
             value:
-              - ""
+              - "14"
 
           - path: body.actor.name
             type: string
@@ -38,11 +55,17 @@ spec:
             value:
               - "Automation Bot"
 
-          - path: body.actor.name
+          - path: body.actor.login
             type: string
             comparator: "!="
             value:
               - "admin"
+              
+          - path: body.actor.name
+            type: string
+            comparator: "!="
+            value:
+              - "OpenProject Admin"
 
   triggers:
     - template: 

@@ -1,0 +1,60 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata: 
+  name: validate-wp-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+
+  eventBusName: default
+
+  dependencies:
+    - name: check-wp
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data: 
+          - path: body.action
+            type: string
+            value:
+              - "work_package:created"
+              - "work_package:updated"
+          
+          - path: body.work_package._embedded.status.name
+            type: string
+            value:
+              - "New"
+
+          - path: body.work_package.customField13
+            type: string
+            template: "{{ if eq (printf \"%v\" .Input) \"true\" }}true{{ else }}false{{ end }}"
+            value:
+              - "false"
+
+          - path: body.work_package._links.customField1.title
+            type: string
+            value:
+              - "TEST"
+
+          - path: body.actor.id
+            type: number
+            comparator: "!="
+            value:
+              - "14"
+    
+  triggers:
+    - template: 
+        name: checkWp 
+        conditions: check-wp
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/check-test-wp"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: check-wp
+                dataKey: body
+              dest: body

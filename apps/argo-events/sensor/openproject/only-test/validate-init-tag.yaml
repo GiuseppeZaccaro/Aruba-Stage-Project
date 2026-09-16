@@ -1,0 +1,175 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: init-tag-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+  
+  eventBusName: default
+
+  dependencies:
+    - name: tagCorrect
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.eventType
+            type: string
+            value:
+              - "wp_init_promote_to_test"
+
+    - name: addSuccessComment
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.eventType
+            type: string
+            value:
+              - "wp_success"
+
+    - name: tagMissing
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.eventType
+            type: string
+            value:
+              - "wp_init_missing_tag"
+
+  triggers:
+    - template:
+        name: updateStatusWp
+        conditions: tagCorrect
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          parameters:
+            - src:
+                dependencyName: tagCorrect
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: tagCorrect
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: tagCorrect
+                value: "/api/v3/statuses/17"
+              dest: _links.status.href
+            - src:
+                dependencyName: tagCorrect
+                value: "true"
+              dest: customField13
+
+    - template:
+        name: addComment
+        conditions: addSuccessComment
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          parameters:
+            - src:
+                dependencyName: addSuccessComment
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: addSuccessComment
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: addSuccessComment
+                dataKey: body.comment
+              dest: comment.raw
+
+    - template:
+        name: notifySuccess
+        conditions: tagCorrect
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: tagCorrect
+                dataTemplate: "Inizializzazione Progetto TEST: WP #{{ .Input.body.work_package_id }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: tagCorrect
+                value: "3066993" # Verde
+              dest: embeds.0.color
+            - src:
+                dependencyName: tagCorrect
+                dataTemplate: "Il task **{{ .Input.body.subject }}** è stato promosso automaticamente a **Ready to test**.\n\n- **Ambiente:** TEST\n- **Tag Immagine:** `{{ .Input.body.docker_tag }}`\n- **Stato:** Ready to test"
+              dest: embeds.0.description
+
+    - template:
+        name: addWarningComment
+        conditions: tagMissing
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          parameters:
+            - src:
+                dependencyName: tagMissing
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: tagMissing
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: tagMissing
+                dataKey: body.comment
+              dest: comment.raw
+
+    - template:
+        name: notifyWarningDiscord
+        conditions: tagMissing
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: tagMissing
+                dataTemplate: "Blocco Inizializzazione: Tag Mancante — WP #{{ .Input.body.work_package_id }}"
+              dest: embeds.0.title
+            - src:
+                dependencyName: tagMissing
+                value: "15105570" # Arancione
+              dest: embeds.0.color
+            - src:
+                dependencyName: tagMissing
+                dataTemplate: "Il task **{{ .Input.body.subject }}** è stato creato in un progetto di solo collaudo senza tag conforme.\n\n- **Ambiente:** TEST\n- **Tag Rilevato:** `{{ if .Input.body.docker_tag }}{{ .Input.body.docker_tag }}{{ else }}NESSUNO{{ end }}`\n- **Stato:** Rimane in **New**\n- **Autore:** {{ .Input.body.actor_name }}\n\n*Azione:* Valorizzare il tag (`test-x.y.z`) per avviare il collaudo."
+              dest: embeds.0.description
