@@ -41,7 +41,12 @@ spec:
           host: "openproject.localtest.me:8000"
           headers:
             Content-Type: application/json
-            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
           parameters:
             - src:
                 dependencyName: buildCompleted
@@ -67,7 +72,12 @@ spec:
           host: "openproject.localtest.me:8000"
           headers:
             Content-Type: application/json
-            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
           parameters:
             - src:
                 dependencyName: addCommentRequested

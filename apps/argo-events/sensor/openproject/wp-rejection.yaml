@@ -65,7 +65,12 @@ spec:
           host: "openproject.localtest.me:8000"
           headers:
             Content-Type: application/json
-            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
           parameters:
             - src:
                 dependencyName: wrongConfiguration
@@ -116,7 +121,12 @@ spec:
           host: "openproject.localtest.me:8000"
           headers:
             Content-Type: application/json
-            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
           parameters:
             - src:
                 dependencyName: rejectionCommentRequested
@@ -134,7 +144,6 @@ spec:
                 dataKey: body.validation.rejection_message
               dest: comment.raw
 
-    # --- FLUSSO HANDOVER: UPDATE TARGET & DISCORD (promoteToTest) ---
     - template:
         name: updateTargetEnvironmentToTest
         conditions: promoteToTest
@@ -144,7 +153,12 @@ spec:
           host: "openproject.localtest.me:8000"
           headers:
             Content-Type: application/json
-            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
           parameters:
             - src:
                 dependencyName: promoteToTest
@@ -185,7 +199,6 @@ spec:
                 dataTemplate: "Il task #{{ .Input.body.work_package_id }} in stato Ready to test è stato preso in carico da un membro QA. L'ambiente target è stato aggiornato automaticamente a TEST."
               dest: embeds.0.description
 
-    # --- FLUSSO HANDOVER: COMMENTO ATTIVITÀ (promoteCommentRequested) ---
     - template:
         name: addHandoverComment
         conditions: promoteCommentRequested
@@ -195,7 +208,12 @@ spec:
           host: "openproject.localtest.me:8000"
           headers:
             Content-Type: application/json
-            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
           parameters:
             - src:
                 dependencyName: promoteCommentRequested

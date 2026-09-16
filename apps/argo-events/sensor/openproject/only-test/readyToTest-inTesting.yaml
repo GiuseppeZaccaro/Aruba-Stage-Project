@@ -1,0 +1,59 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: readytotest-intesting-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+
+  eventBusName: default
+
+  dependencies:
+    - name: fromReadyToTestToInTesting
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+
+          - path: body.actor.id
+            type: number
+            comparator: "!="
+            value:
+              - "14"
+
+          - path: body.actor.id
+            type: number
+            comparator: "!="
+            value:
+              - "4"
+
+          - path: body.work_package._embedded.status.name
+            type: string
+            value:
+              - "In testing"
+
+          - path: body.work_package.customField13
+            type: string
+            value:
+              - "true"
+
+  triggers:
+    - template:
+        name: forward-to-n8n
+        conditions: fromReadyToTestToInTesting
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/sync-request"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: fromReadyToTestToInTesting
+                dataKey: body
+              dest: body
