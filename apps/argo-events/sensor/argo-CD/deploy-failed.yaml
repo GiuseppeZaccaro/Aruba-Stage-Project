@@ -1,0 +1,134 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: deploy-fail-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+
+  eventBusName: default
+
+  dependencies:
+    - name: failTest
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "deploy_failed"
+          - path: body.target_environment
+            type: string
+            value:
+              - "TEST"
+
+    - name: failAny
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "deploy_failed"
+
+    - name: addFailureComment
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "comment_failure"
+
+  triggers:
+    - template:
+        name: update-status-deploy-failed
+        conditions: failTest
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: failTest
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: failTest
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: failTest
+                value: "/api/v3/statuses/20"
+              dest: _links.status.href
+
+    - template:
+        name: notifyFailure
+        conditions: failAny
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: failAny
+                dataTemplate: "Deploy Fallito: WP #{{ .Input.body.work_package_id }} [{{ .Input.body.target_environment }}]"
+              dest: embeds.0.title
+            - src:
+                dependencyName: failAny
+                value: "15158332" # Rosso
+              dest: embeds.0.color
+            - src:
+                dependencyName: failAny
+                dataTemplate: "Il deployment per il task **{{ .Input.body.subject }}** non ha superato i controlli di integrità.\n\n- **Ambiente:** `{{ .Input.body.target_environment }}`\n- **Applicazione Argo CD:** `{{ .Input.body.argo_app_name }}`\n- **Tag Coinvolto:** `{{ .Input.body.docker_tag }}`\n- **Nuovo Stato WP:** `Deploy failed`\n- **Esito Rilevato:** {{ .Input.body.error_message }}\n\nVerificare i log dell'infrastruttura e la validità dell'immagine."
+              dest: embeds.0.description
+
+    - template:
+        name: addFailureComment
+        conditions: addFailureComment
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: addFailureComment
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: addFailureComment
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: addFailureComment
+                dataKey: body.comment
+              dest: comment.raw

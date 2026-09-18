@@ -1,0 +1,138 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: deploy-success-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+
+  eventBusName: default
+
+  dependencies:
+    - name: successTest
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data: 
+          - path: body.event_type
+            type: string
+            value:
+              - "deploy_success"
+          - path: body.target_environment
+            type: string
+            value:
+              - "TEST"
+
+    - name: successAny
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data: 
+          - path: body.event_type
+            type: string
+            value:
+              - "deploy_success"
+    
+    - name: addComment
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data: 
+          - path: body.event_type
+            type: string
+            value:
+              - "comment_success"
+
+  triggers:
+    - template:
+        name: update-status-and-deploy-flag
+        conditions: successTest
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: successTest
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: successTest
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: successTest
+                value: "true"
+              dest: customField14
+            - src:
+                dependencyName: successTest
+                value: "/api/v3/statuses/19"
+              dest: _links.status.href
+
+    - template:
+        name: notifySuccess
+        conditions: successAny
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: successAny
+                dataTemplate: "Deploy Completato: WP #{{ .Input.body.work_package_id }} [{{ .Input.body.target_environment }}]"
+              dest: embeds.0.title
+            - src:
+                dependencyName: successAny
+                value: "3066993" # Verde
+              dest: embeds.0.color
+            - src:
+                dependencyName: successAny
+                dataTemplate: "Il deployment per il task **{{ .Input.body.subject }}** è andato a buon fine.\n\n- **Ambiente:** `{{ .Input.body.target_environment }}`\n- **Applicazione Argo CD:** `{{ .Input.body.argo_app_name }}`\n- **Tag Immagine:** `{{ .Input.body.docker_tag }}`\n- **Nuovo Stato WP:** `Deployed`\n- **Flag Deployed:** `true`\n\nAmbiente pronto per i test di collaudo."
+              dest: embeds.0.description
+
+    - template:
+        name: addDeployComment
+        conditions: addComment
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: addComment
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: addComment
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: addComment
+                dataKey: body.comment
+              dest: comment.raw

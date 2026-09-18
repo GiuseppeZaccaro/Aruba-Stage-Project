@@ -35,7 +35,6 @@ spec:
               - "branch_created_add_comment"
 
   triggers:
-    # 1. Cambio Stato a 'In progress' (Stato 7)
     - template:
         name: updateStatusFromConfirmedToInProgress
         conditions: branch-creation
@@ -67,7 +66,6 @@ spec:
                 value: "/api/v3/statuses/7"
               dest: _links.status.href
 
-    # 2. Scrittura commento nell'Attività
     - template:
         name: addComment
         conditions: branchCommentRequested

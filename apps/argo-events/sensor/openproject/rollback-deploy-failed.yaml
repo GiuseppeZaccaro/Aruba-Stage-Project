@@ -1,0 +1,132 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: rollback-dev-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+
+  eventBusName: default
+
+  dependencies:
+    - name: rollbackIntegration
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "rollback_target_to_integration"
+
+    - name: addRollbackComment
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "rollback_add_comment"
+
+  triggers:
+    - template:
+        name: updateWorkPackageRollback
+        conditions: rollbackIntegration
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: rollbackIntegration
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: rollbackIntegration
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: rollbackIntegration
+                value: "/api/v3/statuses/7"
+              dest: _links.status.href
+            - src:
+                dependencyName: rollbackIntegration
+                value: "/api/v3/custom_options/5"
+              dest: _links.customField1.href
+            - src:
+                dependencyName: rollbackIntegration
+                value: "false"
+              dest: customField13
+            - src:
+                dependencyName: rollbackIntegration
+                dataKey: body.image_tag
+              dest: customField7
+
+    - template:
+        name: notifyDiscordRollback
+        conditions: rollbackIntegration
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: rollbackIntegration
+                dataTemplate: "Rientro in Sviluppo: WP #{{ .Input.body.work_package_id }} [INTEGRATION]"
+              dest: embeds.0.title
+            - src:
+                dependencyName: rollbackIntegration
+                value: "15105570" # Arancione
+              dest: embeds.0.color
+            - src:
+                dependencyName: rollbackIntegration
+                dataTemplate: "A seguito del **Deploy Failed** in ambiente `TEST`, il ticket è stato riassegnato allo sviluppatore **{{ .Input.body.assignee_name }}**.\n\n- **Ambiente Ripristinato:** `INTEGRATION`\n- **Nuovo Stato:** `In progress`\n- **Tag Immagine Ripristinato:** `{{ .Input.body.image_tag }}`\n- **dev-tag-verified:** `false`\n\nPronto per la correzione del codice e la generazione della nuova build."
+              dest: embeds.0.description
+
+    - template:
+        name: addRollbackCommentOp
+        conditions: addRollbackComment
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: addRollbackComment
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: addRollbackComment
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: addRollbackComment
+                dataKey: body.comment
+              dest: comment.raw

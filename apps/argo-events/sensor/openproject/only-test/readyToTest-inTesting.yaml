@@ -48,7 +48,7 @@ spec:
         name: forward-to-n8n
         conditions: fromReadyToTestToInTesting
         http:
-          url: "http://my-n8n.n8n.svc.cluster.local/webhook/sync-request"
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/sync-test"
           method: POST
           headers:
             Content-Type: application/json
@@ -57,3 +57,25 @@ spec:
                 dependencyName: fromReadyToTestToInTesting
                 dataKey: body
               dest: body
+            - src:
+                dependencyName: fromReadyToTestToInTesting
+                value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-test"
+              dest: argo-application-test
+
+    - template:
+        name: forward-to-n8n-perf
+        conditions: fromReadyToTestToInTesting
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/sync-test"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: fromReadyToTestToInTesting
+                dataKey: body
+              dest: body
+            - src:
+                dependencyName: fromReadyToTestToInTesting
+                value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-performance"
+              dest: argo-application-perf
