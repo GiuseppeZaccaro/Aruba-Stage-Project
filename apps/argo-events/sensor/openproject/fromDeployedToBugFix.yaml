@@ -1,0 +1,64 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata: 
+  name: forward-to-bugfix
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+  
+  eventBusName: default
+
+  dependencies:
+    - name: bugFix
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data: 
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+
+          - path: body.work_package._links.status.title
+            type: string
+            value:
+              - "Bug Fix"
+
+          - path: body.actor.login
+            type: string
+            comparator: "!="
+            value:
+              - "Automation Bot"
+
+  triggers:
+    - template:
+        name: forward-n8n
+        conditions: bugFix
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/developToBugFix"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: bugFix
+                dataKey: body.work_package.id
+              dest: work_package_id
+            - src:
+                dependencyName: bugFix
+                dataKey: body.work_package.lockVersion
+              dest: lock_version
+            - src:
+                dependencyName: bugFix
+                dataKey: body.work_package._embedded.project.id
+              dest: project_id
+            - src:
+                dependencyName: bugFix
+                dataKey: body.actor.id
+              dest: actor_id
+            - src:
+                dependencyName: bugFix
+                dataKey: body.actor.login
+              dest: actor_login

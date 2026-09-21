@@ -34,6 +34,16 @@ spec:
             value:
               - "branch_created_add_comment"
 
+    - name: qaBugfixReset
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "qa_bugfix_reset_flag"
+
   triggers:
     - template:
         name: updateStatusFromConfirmedToInProgress
@@ -75,7 +85,12 @@ spec:
           host: "openproject.localtest.me:8000"
           headers:
             Content-Type: application/json
-            Authorization: Basic YXBpa2V5Om9wYXBpLTg5NTM0NDY0ZDRiN2I0MDJmMmNlNjEyNDk3MDczYWU3ZmJhMDc5Y2MyNjE1NGQ5YTdjNmU2YTk0OTNmMjQxNTQ=
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
           parameters:
             - src:
                 dependencyName: branchCommentRequested
@@ -92,3 +107,34 @@ spec:
                 dependencyName: branchCommentRequested
                 value: "Stato aggiornato a In Progress automaticamente via Argo Events."
               dest: comment.raw
+
+    - template:
+        name: patchCustomField14OnBugFix
+        conditions: qaBugfixReset
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: qaBugfixReset
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: qaBugfixReset
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: qaBugfixReset
+                dataKey: body.custom_field_value
+              dest: customField14
