@@ -1,0 +1,197 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: wp-status-transitions-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+
+  eventBusName: default
+
+  dependencies:
+    - name: fromReadyToTestToInTesting
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+
+          - path: body.actor.id
+            type: number
+            comparator: "!="
+            value:
+              - "14"
+
+          - path: body.actor.id
+            type: number
+            comparator: "!="
+            value:
+              - "4"
+
+          - path: body.work_package._embedded.status.name
+            type: string
+            value:
+              - "In testing"
+
+          - path: body.work_package.customField13
+            type: string
+            value:
+              - "true"
+
+    - name: bugFix
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+
+          - path: body.work_package._links.status.title
+            type: string
+            value:
+              - "Bug Fix"
+
+          - path: body.actor.login
+            type: string
+            comparator: "!="
+            value:
+              - "Automation Bot"
+
+    - name: qaCompleted
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+
+          - path: body.work_package._links.status.title
+            type: string
+            value:
+              - "QA Completed"
+
+          - path: body.actor.login
+            type: string
+            comparator: "!="
+            value:
+              - "AutomationBot"
+
+          - path: body.actor.login
+            type: string
+            comparator: "!="
+            value:
+              - "admin"
+
+  triggers:
+    - template:
+        name: forward-to-n8n
+        conditions: fromReadyToTestToInTesting
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/sync-test"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: fromReadyToTestToInTesting
+                dataKey: body
+              dest: body
+            - src:
+                dependencyName: fromReadyToTestToInTesting
+                value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-test"
+              dest: argo-application-test
+
+    - template:
+        name: forward-to-n8n-perf
+        conditions: fromReadyToTestToInTesting
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/sync-test"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: fromReadyToTestToInTesting
+                dataKey: body
+              dest: body
+            - src:
+                dependencyName: fromReadyToTestToInTesting
+                value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-performance"
+              dest: argo-application-perf
+
+    - template:
+        name: forward-bugFix-n8n
+        conditions: bugFix
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/developToBugFix"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: bugFix
+                dataKey: body.work_package.id
+              dest: work_package_id
+            - src:
+                dependencyName: bugFix
+                dataKey: body.work_package.lockVersion
+              dest: lock_version
+            - src:
+                dependencyName: bugFix
+                dataKey: body.work_package._embedded.project.id
+              dest: project_id
+            - src:
+                dependencyName: bugFix
+                dataKey: body.actor.id
+              dest: actor_id
+            - src:
+                dependencyName: bugFix
+                dataKey: body.actor.login
+              dest: actor_login
+
+    - template:
+        name: forward-qa-completed-n8n
+        conditions: qaCompleted
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/qaCompletedToRetag"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: qaCompleted
+                dataKey: body.work_package.id
+              dest: work_package_id
+            - src:
+                dependencyName: qaCompleted
+                dataKey: body.work_package.lockVersion
+              dest: lock_version
+            - src:
+                dependencyName: qaCompleted
+                dataKey: body.work_package._embedded.project.id
+              dest: project_id
+            - src:
+                dependencyName: qaCompleted
+                dataKey: body.actor.id
+              dest: actor_id
+            - src:
+                dependencyName: qaCompleted
+                dataKey: body.actor.login
+              dest: actor_login
+            - src:
+                dependencyName: qaCompleted
+                dataKey: body.work_package.customField7
+              dest: current_image_tag
+            - src:
+                dependencyName: qaCompleted
+                dataKey: body.work_package.customField9
+              dest: gitlab_repo_url

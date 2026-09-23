@@ -1,0 +1,202 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: op-wp-demo-prod-actions
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+
+  eventBusName: default
+
+  dependencies:
+    - name: promoteTargetToDemo
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "target_to_demo"
+
+    - name: promoteTargetToProd
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "env_to_prod"
+
+    - name: rollbackEnvStatus
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "demo_rollback_status"
+
+    - name: addEnvRollbackComment
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "demo_add_comment"
+
+  triggers:
+    - template:
+        name: patchTargetToDemo
+        conditions: promoteTargetToDemo
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: promoteTargetToDemo
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: promoteTargetToDemo
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: promoteTargetToDemo
+                value: "/api/v3/custom_options/3"
+              dest: _links.customField1.href
+
+    - template:
+        name: patchTargetToProd
+        conditions: promoteTargetToProd
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: promoteTargetToProd
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: promoteTargetToProd
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: promoteTargetToProd
+                value: "/api/v3/custom_options/4"
+              dest: _links.customField1.href
+
+    - template:
+        name: rollbackStatusToQACompleted
+        conditions: rollbackEnvStatus
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: rollbackEnvStatus
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: rollbackEnvStatus
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: rollbackEnvStatus
+                value: "/api/v3/statuses/22"
+              dest: _links.status.href
+
+    - template:
+        name: notifyDiscordRollbackEnv
+        conditions: rollbackEnvStatus
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          tls:
+            insecureSkipVerify: true
+          payload:
+            - src:
+                dependencyName: rollbackEnvStatus
+                dataTemplate: "Transizione Rifiutata: WP #{{ .Input.body.work_package_id }} [{{ .Input.body.blocked_environment }} non disponibile]"
+              dest: embeds.0.title
+            - src:
+                dependencyName: rollbackEnvStatus
+                value: "15158332" # Rosso
+              dest: embeds.0.color
+            - src:
+                dependencyName: rollbackEnvStatus
+                dataTemplate: "Il Product Manager **{{ .Input.body.actor_name }}** ha tentato il passaggio a `Ready for {{ .Input.body.blocked_environment }}`.\n\n- **Motivo:** L'ambiente `{{ .Input.body.blocked_environment }}` non è disponibile per questo Work Package sul progetto **{{ .Input.body.project_name }}**.\n- **Stato Ripristinato:** `QA Completed`\n- **Ambienti Attivi:** `{{ .Input.body.project_environments }}`\n{{ if .Input.body.allowed_environment_hint }}\nProcedere promuovendo il task direttamente verso l'ambiente di **{{ .Input.body.allowed_environment_hint }}**.{{ end }}"
+              dest: embeds.0.description
+
+    - template:
+        name: addRollbackCommentOp
+        conditions: addEnvRollbackComment
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: addEnvRollbackComment
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: addEnvRollbackComment
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: addEnvRollbackComment
+                dataKey: body.comment
+              dest: comment.raw
