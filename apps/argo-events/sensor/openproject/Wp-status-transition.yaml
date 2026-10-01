@@ -43,6 +43,70 @@ spec:
             value:
               - "true"
 
+    - name: toDeployingDemo
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+
+          - path: body.actor.id
+            type: number
+            comparator: "!="
+            value:
+              - "14"
+
+          - path: body.actor.id
+            type: number
+            comparator: "!="
+            value:
+              - "4"
+
+          - path: body.work_package._embedded.status.name
+            type: string
+            value:
+              - "Deploying demo"
+
+          - path: body.work_package._links.customField1.title
+            type: string
+            value:
+              - "DEMO"
+
+    - name: toDeployingProd
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+
+          - path: body.actor.id
+            type: number
+            comparator: "!="
+            value:
+              - "14"
+
+          - path: body.actor.id
+            type: number
+            comparator: "!="
+            value:
+              - "4"
+
+          - path: body.work_package._embedded.status.name
+            type: string
+            value:
+              - "Deploying prod"
+
+          - path: body.work_package._links.customField1.title
+            type: string
+            value:
+              - "PRODUZIONE"
+
     - name: bugFix
       eventSourceName: openproject-eventsource
       eventName: openproject
@@ -127,6 +191,42 @@ spec:
                 dependencyName: fromReadyToTestToInTesting
                 value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-performance"
               dest: argo-application-perf
+
+    - template:
+        name: forward-to-n8n-deploy-demo
+        conditions: toDeployingDemo
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/deploy-demo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: toDeployingDemo
+                dataKey: body
+              dest: body
+            - src:
+                dependencyName: toDeployingDemo
+                value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-gobetti-production"
+              dest: argo-application-demo
+
+    - template:
+        name: forward-to-n8n-deploy-prod
+        conditions: toDeployingProd
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/deploy-prod"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: toDeployingProd
+                dataKey: body
+              dest: body
+            - src:
+                dependencyName: toDeployingProd
+                value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-ramelli-production"
+              dest: argo-application-prod
 
     - template:
         name: forward-bugFix-n8n

@@ -111,6 +111,10 @@ spec:
               dest: lockVersion
             - src:
                 dependencyName: promoteTargetToProd
+                value: "false"
+              dest: customField14
+            - src:
+                dependencyName: promoteTargetToProd
                 value: "/api/v3/custom_options/4"
               dest: _links.customField1.href
 
@@ -142,7 +146,7 @@ spec:
               dest: lockVersion
             - src:
                 dependencyName: rollbackEnvStatus
-                value: "/api/v3/statuses/22"
+                dataTemplate: "/api/v3/statuses/{{ .Input.body.restored_status_id }}"
               dest: _links.status.href
 
     - template:
@@ -166,7 +170,7 @@ spec:
               dest: embeds.0.color
             - src:
                 dependencyName: rollbackEnvStatus
-                dataTemplate: "Il Product Manager **{{ .Input.body.actor_name }}** ha tentato il passaggio a `Ready for {{ .Input.body.blocked_environment }}`.\n\n- **Motivo:** L'ambiente `{{ .Input.body.blocked_environment }}` non è disponibile per questo Work Package sul progetto **{{ .Input.body.project_name }}**.\n- **Stato Ripristinato:** `QA Completed`\n- **Ambienti Attivi:** `{{ .Input.body.project_environments }}`\n{{ if .Input.body.allowed_environment_hint }}\nProcedere promuovendo il task direttamente verso l'ambiente di **{{ .Input.body.allowed_environment_hint }}**.{{ end }}"
+                dataTemplate: "Il Product Manager **{{ .Input.body.actor_name }}** ha tentato il passaggio a `Ready for {{ .Input.body.blocked_environment }}`.\n\n- **Motivo:** L'ambiente `{{ .Input.body.blocked_environment }}` non è disponibile per questo Work Package sul progetto **{{ .Input.body.project_name }}**.\n- **Stato Ripristinato:** `{{ .Input.body.restored_status_name }}`\n- **Ambienti Attivi:** `{{ .Input.body.project_environments }}`\n{{ if .Input.body.allowed_environment_hint }}\nProcedere promuovendo il task direttamente verso l'ambiente di **{{ .Input.body.allowed_environment_hint }}**.{{ end }}"
               dest: embeds.0.description
 
     - template:

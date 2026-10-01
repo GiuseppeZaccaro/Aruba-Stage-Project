@@ -25,6 +25,35 @@ spec:
             value:
               - "TEST"
 
+    - name: successDemo
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data: 
+          - path: body.event_type
+            type: string
+            value:
+              - "deploy_success"
+          - path: body.target_environment
+            type: string
+            value:
+              - "DEMO"
+
+    - name: successProd
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data: 
+          - path: body.event_type
+            type: string
+            value:
+              - "deploy_success"
+          - path: body.target_environment
+            type: string
+            value:
+              - "PRODUZIONE"
+
+    # 4. Evento generico per notifica Discord
     - name: successAny
       eventSourceName: n8n-eventsource
       eventName: n8n
@@ -47,7 +76,7 @@ spec:
 
   triggers:
     - template:
-        name: update-status-and-deploy-flag
+        name: update-status-test
         conditions: successTest
         http:
           url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
@@ -82,6 +111,76 @@ spec:
               dest: _links.status.href
 
     - template:
+        name: update-status-demo
+        conditions: successDemo
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: successDemo
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: successDemo
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: successDemo
+                value: "true"
+              dest: customField14
+            - src:
+                dependencyName: successDemo
+                value: "/api/v3/statuses/25"
+              dest: _links.status.href
+
+    - template:
+        name: update-status-prod
+        conditions: successProd
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: successProd
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: successProd
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: successProd
+                value: "true"
+              dest: customField14
+            - src:
+                dependencyName: successProd
+                value: "/api/v3/statuses/28"
+              dest: _links.status.href
+
+    - template:
         name: notifySuccess
         conditions: successAny
         http:
@@ -102,7 +201,7 @@ spec:
               dest: embeds.0.color
             - src:
                 dependencyName: successAny
-                dataTemplate: "Il deployment per il task **{{ .Input.body.subject }}** è andato a buon fine.\n\n- **Ambiente:** `{{ .Input.body.target_environment }}`\n- **Applicazione Argo CD:** `{{ .Input.body.argo_app_name }}`\n- **Tag Immagine:** `{{ .Input.body.docker_tag }}`\n- **Nuovo Stato WP:** `Deployed`\n- **Flag Deployed:** `true`\n\nAmbiente pronto per i test di collaudo."
+                dataTemplate: "Il deployment per il task **{{ .Input.body.subject }}** è andato a buon fine.\n\n- **Ambiente:** `{{ .Input.body.target_environment }}`\n- **Applicazione Argo CD:** `{{ .Input.body.argo_app_name }}`\n- **Tag Immagine:** `{{ .Input.body.docker_tag }}`\n- **Nuovo Stato WP:** `Deployed`\n- **Flag Deployed:** `true`\n\nAmbiente pronto per le verifiche."
               dest: embeds.0.description
 
     - template:
