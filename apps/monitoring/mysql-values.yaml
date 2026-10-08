@@ -1,0 +1,20 @@
+image:
+  registry: docker.io
+  repository: bitnami/mysql
+  tag: 9.4.0-debian-12-r1
+  pullPolicy: IfNotPresent
+
+auth:
+  rootPassword: "RootPassword123!"
+  database: "metriche_db"
+  username: "grafana_user"
+  password: "UserPassword123!"
+
+primary:
+  persistence:
+    enabled: true
+    existingClaim: "mysql-data"
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi

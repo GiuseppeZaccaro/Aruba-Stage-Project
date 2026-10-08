@@ -9,6 +9,7 @@ NS_OPENPROJECT   ?= openproject
 NS_N8N           ?= n8n
 NS_ARGO_EVENTS   ?= argo-events
 NS_INGRESS_NGINX ?= ingress-nginx
+NS_MONITORING    ?= monitoring
 
 FILTER ?= .
 
@@ -17,8 +18,12 @@ VER_INGRESS_NGINX ?= 4.15.1
 VER_OPENPROJECT   ?= 13.10.2
 VER_N8N           ?= 0.23.0
 VER_ARGO_EVENTS   ?= 2.4.23
+# kube-prometheus-stack include Prometheus, Alertmanager e Grafana in un'unica release (APP VERSION v0.93.0)
+VER_KPS           ?= 88.3.0
 # il chart di n8n si installa da registry OCI, non da un repo Helm classico
 CHART_N8N         ?= oci://8gears.container-registry.com/library/n8n
+CHART_KPS         ?= prometheus-community/kube-prometheus-stack
+REL_MONITORING    ?= monitoring
 
 # --- PATHS HELM VALUES ---
 VAL_INGRESS_NGINX ?= apps/ingress-nginx/values.yaml
@@ -26,6 +31,8 @@ VAL_OPENPROJECT   ?= apps/openproject/values.yaml
 VAL_N8N           ?= apps/N8N/values.yaml
 # contiene anche i Secret creati nei namespace argo-events e n8n (es. gitlab-api-token)
 VAL_ARGO_EVENTS   ?= apps/argo-events/values-secrets.yaml
+# contiene anche la configurazione della CA Zscaler (volumi + variabili SSL_CERT_FILE)
+VAL_MONITORING    ?= apps/monitoring/values.yaml
 
 # --- MANIFEST DI STORAGE E EVENTBUS ---
 STORAGE_OP        ?= apps/openproject/postgre-storage.yaml
@@ -33,12 +40,20 @@ STORAGE_N8N_DATA  ?= apps/N8N/persistence.yaml
 STORAGE_N8N_PG    ?= apps/N8N/postgre.yaml
 DIR_ARGO_EVENTBUS ?= apps/argo-events/eventbus
 
+# --- PRELOAD IMMAGINI E CA ZSCALER (stack monitoring) ---
+SCRIPT_PRELOAD    ?= ./preload_helm_images.sh
+CA_ZSCALER        ?= /mnt/c/certificato/zscaler.cer
+CM_ZSCALER        ?= zscaler-ca-cert
+# il config-reloader viene passato come argomento all'operator: non compare in 'helm template'
+IMG_KPS_RELOADER  ?= quay.io/prometheus-operator/prometheus-config-reloader:v0.93.0
+
 #la direttiva .PHONY dice a Make che questi comandi sono virtuali, 
 #eseguibili sempre a prescindere dalla presenza sul disco di file con lo stesso nome
 #ad esempio nel caso in cui esistesse una cartella "status" che impedirebbe di eseguire il comando 
 .PHONY: help platform app restore cluster-up cluster-down namespaces helm-ingress-nginx helm-argo-events \
         storage-openproject helm-openproject storage-n8n helm-n8n eventbus status explore-json \
-        azzerare-ritardo-op sblocco-protezione-SSRF-op
+        azzerare-ritardo-op sblocco-protezione-SSRF-op \
+        ca-monitoring preload-monitoring helm-monitoring monitoring
 
 help: ## Mostra l'elenco dei comandi disponibili
 #si tratta di uno script che legge il Makefile e stampa a schermo un menù con la spiegazione dei comandi
@@ -111,6 +126,31 @@ helm-n8n: storage-n8n ## Installa/Aggiorna n8n (release my-n8n) da registry OCI;
 
 eventbus: ## Applica l'EventBus (NATS JetStream) di Argo Events
 	kubectl apply -n $(NS_ARGO_EVENTS) -f $(DIR_ARGO_EVENTBUS)
+
+ca-monitoring: ## Crea il namespace monitoring e il ConfigMap con la CA Zscaler (il file deve essere in formato PEM)
+	kubectl create namespace $(NS_MONITORING) --dry-run=client -o yaml | kubectl apply -f -
+	kubectl create configmap $(CM_ZSCALER) -n $(NS_MONITORING) --from-file=zscaler.crt=$(CA_ZSCALER) --dry-run=client -o yaml | kubectl apply -f -
+
+preload-monitoring: ## Scarica e importa nei nodi Kind le immagini di kube-prometheus-stack (dietro Zscaler)
+	CHART_VERSION=$(VER_KPS) $(SCRIPT_PRELOAD) $(REL_MONITORING) $(CHART_KPS) $(VAL_MONITORING)
+	docker pull --platform linux/amd64 $(IMG_KPS_RELOADER)
+	@for node in $$(docker ps --filter "label=io.x-k8s.kind.cluster=$(CLUSTER_NAME)" --format "{{.Names}}"); do \
+		echo "--> Importazione config-reloader nel nodo $$node"; \
+		docker save $(IMG_KPS_RELOADER) | docker exec -i $$node ctr --namespace=k8s.io images import -; \
+	done
+
+helm-monitoring: ## Installa/Aggiorna Prometheus, Alertmanager e Grafana (kube-prometheus-stack); richiede il ConfigMap della CA Zscaler
+	@kubectl get configmap $(CM_ZSCALER) -n $(NS_MONITORING) >/dev/null 2>&1 || { echo "ConfigMap $(CM_ZSCALER) assente in $(NS_MONITORING): esegui prima 'make ca-monitoring'"; exit 1; }
+	helm repo add prometheus-community https://prometheus-community.github.io/helm-charts || true
+	helm repo update
+	helm upgrade --install $(REL_MONITORING) $(CHART_KPS) \
+		--version $(VER_KPS) \
+		--namespace $(NS_MONITORING) \
+		--create-namespace \
+		--timeout 10m \
+		-f $(VAL_MONITORING)
+
+monitoring: ca-monitoring preload-monitoring helm-monitoring ## Installa tutto lo stack di monitoring (CA, preload immagini, Helm)
 
 explore-json: ## Mostra TUTTE le coppie chiave-valore del payload (senza _links e HTML). Uso: make explore-json SENSOR=<nome> [FILTER=parola]
     # @ dice di eseguire questo comando ma di non stamparlo prima di eseguirlo

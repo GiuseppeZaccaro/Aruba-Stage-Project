@@ -1,0 +1,54 @@
+adminPassword: "cambiami"
+# Disabilita l'init container che tenta di fare il chown fallendo su volumi hostPath
+initChownData:
+  enabled: false
+
+grafana.ini:
+  server:
+    domain: grafana.localtest.me
+    root_url: "http://grafana.localtest.me:8000"
+    serve_from_sub_path: false
+
+ingress:
+  enabled: true
+  ingressClassName: nginx
+  path: /
+  pathType: Prefix
+  hosts:
+    - grafana.localtest.me
+
+persistence:
+  enabled: true
+  type: pvc
+  existingClaim: grafana-data
+
+# Provisioning automatico del data source MySQL
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: MySQL
+        type: mysql
+        access: proxy
+        url: mysql.monitoring.svc.cluster.local:3306
+        database: metriche_db
+        user: grafana_user
+        secureJsonData:
+          password: "UserPassword123!"
+        jsonData:
+          sslmode: "disable"
+        isDefault: true
+        editable: true
+
+env:
+  NODE_EXTRA_CA_CERTS: /usr/local/share/ca-certificates/zscaler.crt
+  SSL_CERT_FILE: /usr/local/share/ca-certificates/zscaler.crt
+
+extraVolumeMounts:
+  - mountPath: /usr/local/share/ca-certificates
+    name: zscaler-cert-volume
+
+extraVolumes:
+  - configMap:
+      name: zscaler-ca-cert
+    name: zscaler-cert-volume

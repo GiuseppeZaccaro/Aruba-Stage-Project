@@ -37,7 +37,12 @@ echo " 1. Estrazione automatica immagini dal chart: $CHART_NAME"
 echo "=================================================="
 
 #
-IMAGES=$(helm template "$RELEASE_NAME" "$CHART_NAME" $VALUES_ARG | \
+VERSION_ARG=""
+if [ -n "$CHART_VERSION" ]; then
+    VERSION_ARG="--version $CHART_VERSION"
+fi
+
+IMAGES=$(helm template "$RELEASE_NAME" "$CHART_NAME" $VERSION_ARG $VALUES_ARG | \
   #grep filtra l'output
   grep -E '^\s*image:' | \
   #awk estrae la seconda colonna e isola il nome dell'immagine col relativo tag
