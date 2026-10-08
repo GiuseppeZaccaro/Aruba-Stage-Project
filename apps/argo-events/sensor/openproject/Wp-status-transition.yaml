@@ -222,15 +222,17 @@ spec:
           method: POST
           headers:
             Content-Type: application/json
+          secureHeaders:
+            - name: X-Argo-Application-Test
+              valueFrom:
+                secretKeyRef:
+                  name: argo-app-urls
+                  key: test
           payload:
             - src:
                 dependencyName: fromReadyToTestToInTesting
                 dataKey: body
               dest: body
-            - src:
-                dependencyName: fromReadyToTestToInTesting
-                value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-test"
-              dest: argo-application-test
 
     - template:
         name: forward-to-n8n-perf
@@ -240,15 +242,17 @@ spec:
           method: POST
           headers:
             Content-Type: application/json
+          secureHeaders:
+            - name: X-Argo-Application-Perf
+              valueFrom:
+                secretKeyRef:
+                  name: argo-app-urls
+                  key: perf
           payload:
             - src:
                 dependencyName: fromReadyToTestToInTesting
                 dataKey: body
               dest: body
-            - src:
-                dependencyName: fromReadyToTestToInTesting
-                value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-performance"
-              dest: argo-application-perf
 
     - template:
         name: forward-to-n8n-deploy-demo
@@ -258,15 +262,17 @@ spec:
           method: POST
           headers:
             Content-Type: application/json
+          secureHeaders:
+            - name: X-Argo-Application-Demo
+              valueFrom:
+                secretKeyRef:
+                  name: argo-app-urls
+                  key: demo
           payload:
             - src:
                 dependencyName: toDeployingDemo
                 dataKey: body
               dest: body
-            - src:
-                dependencyName: toDeployingDemo
-                value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-gobetti-production"
-              dest: argo-application-demo
 
     - template:
         name: forward-to-n8n-deploy-prod
@@ -276,15 +282,17 @@ spec:
           method: POST
           headers:
             Content-Type: application/json
+          secureHeaders:
+            - name: X-Argo-Application-Prod
+              valueFrom:
+                secretKeyRef:
+                  name: argo-app-urls
+                  key: prod
           payload:
             - src:
                 dependencyName: toDeployingProd
                 dataKey: body
               dest: body
-            - src:
-                dependencyName: toDeployingProd
-                value: "https://argocd.devops.aruba.it/applications/argocd/cmp-dashboard-ramelli-production"
-              dest: argo-application-prod
 
     - template:
         name: forward-bugFix-n8n
