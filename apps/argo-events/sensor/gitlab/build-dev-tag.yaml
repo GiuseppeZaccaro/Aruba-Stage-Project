@@ -7,8 +7,6 @@ spec:
   template:
     container:
       imagePullPolicy: IfNotPresent
-  
-  circuit: "buildCompleted || addCommentRequested"
 
   dependencies:
     - name: buildCompleted
@@ -31,7 +29,28 @@ spec:
             value:
               - "gitlab_build_add_comment"
 
+    - name: buildReadyToTest
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "ready_to_test"
+
+    - name: buildReadyToTestComment
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "transition_comment"
+
   triggers:
+
     - template:
         name: updateDevImageTag
         conditions: buildCompleted
@@ -192,3 +211,70 @@ spec:
                 dependencyName: buildCompleted
                 value: "false"
               dest: embeds.0.fields.4.inline
+
+    - template:
+        name: autoReadyToTest
+        conditions: buildReadyToTest
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: buildReadyToTest
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: buildReadyToTest
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: buildReadyToTest
+                value: "true"
+              dest: customField13
+            - src:
+                dependencyName: buildReadyToTest
+                value: "/api/v3/statuses/17"
+              dest: _links.status.href
+
+    - template:
+        name: autoReadyToTestComment
+        conditions: buildReadyToTestComment
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: buildReadyToTestComment
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: buildReadyToTestComment
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: buildReadyToTestComment
+                dataKey: body.comment
+              dest: comment.raw

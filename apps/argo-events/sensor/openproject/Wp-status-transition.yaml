@@ -11,44 +11,6 @@ spec:
   eventBusName: default
 
   dependencies:
-    - name: fromInProgressToReadyToTest
-      eventSourceName: openproject-eventsource
-      eventName: openproject
-      filters:
-        data:
-          - path: body.action
-            type: string
-            value:
-              - "work_package:updated"
-
-          - path: body.actor.id
-            type: number
-            comparator: "!="
-            value:
-              - "14"
-
-          - path: body.actor.id
-            type: number
-            comparator: "!="
-            value:
-              - "4"
-
-          - path: body.work_package._embedded.status.name
-            type: string
-            value:
-              - "Ready to test"
-
-          - path: body.work_package._links.customField1.title
-            type: string
-            value:
-              - "INTEGRATION"
-
-          - path: body.work_package.customField13
-            type: string
-            template: "{{ if eq (printf \"%v\" .Input) \"true\" }}true{{ else }}false{{ end }}"
-            value:
-              - "false"
-
     - name: fromReadyToTestToInTesting
       eventSourceName: openproject-eventsource
       eventName: openproject
@@ -200,20 +162,6 @@ spec:
               - "QA Completed"
 
   triggers:
-    - template:
-        name: forward-ready-to-test-n8n
-        conditions: fromInProgressToReadyToTest
-        http:
-          url: "http://my-n8n.n8n.svc.cluster.local/webhook/ready-to-test"
-          method: POST
-          headers:
-            Content-Type: application/json
-          payload:
-            - src:
-                dependencyName: fromInProgressToReadyToTest
-                dataKey: body
-              dest: body
-
     - template:
         name: forward-to-n8n
         conditions: fromReadyToTestToInTesting
