@@ -1,4 +1,8 @@
-adminPassword: "cambiami"
+admin:
+  existingSecret: grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
+
 # Disabilita l'init container che tenta di fare il chown fallendo su volumi hostPath
 initChownData:
   enabled: false
@@ -22,7 +26,13 @@ persistence:
   type: pvc
   existingClaim: grafana-data
 
-# Provisioning automatico del data source MySQL
+# Password del data source letta da Secret tramite variabile d'ambiente
+envValueFrom:
+  MYSQL_PASSWORD:
+    secretKeyRef:
+      name: mysql-credentials
+      key: mysql-password
+
 datasources:
   datasources.yaml:
     apiVersion: 1
@@ -34,7 +44,7 @@ datasources:
         database: metriche_db
         user: grafana_user
         secureJsonData:
-          password: "UserPassword123!"
+          password: $MYSQL_PASSWORD
         jsonData:
           sslmode: "disable"
         isDefault: true

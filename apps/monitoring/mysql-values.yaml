@@ -5,10 +5,9 @@ image:
   pullPolicy: IfNotPresent
 
 auth:
-  rootPassword: "RootPassword123!"
+  existingSecret: mysql-credentials
   database: "metriche_db"
   username: "grafana_user"
-  password: "UserPassword123!"
 
 primary:
   persistence:

@@ -1,0 +1,40 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: send-data-db-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+  
+  eventBusName: default
+
+  dependencies:
+    - name: wp-events
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: "body.action"
+            type: string
+            value:
+              - "work_package:created"
+              - "work_package:updated"
+  
+  triggers:
+    - template:
+        name: send-data-db
+        conditions: wp-events
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/send-data-db"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: wp-events
+                dataKey: body
+              dest: body
+
+
