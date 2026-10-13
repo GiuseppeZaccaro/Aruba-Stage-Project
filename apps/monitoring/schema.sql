@@ -1,53 +1,43 @@
 CREATE TABLE IF NOT EXISTS wp_status_events (
-    id BIGINT AUTO_INCREMENT PRIMARY KEY, -- identificatore univoco che cresce automaticamente per la riga
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
     wp_id BIGINT NOT NULL,
     wp_subject VARCHAR(255) NOT NULL,
     project_name VARCHAR(255) NOT NULL,
     status VARCHAR(64) NOT NULL,
-    entered_at DATETIME(3) NOT NULL,  -- timestamp in cui il wp entra in un determinato stato - il (3) salava i millisecondi
-    lock_version INT NOT NULL,    
-    CONSTRAINT uq_wp_lock_version UNIQUE (wp_id, lock_version), -- vincolo che evita l'inserimento dello stesso evento
-    INDEX idx_wp_timeline (wp_id, entered_at, id) -- indicie che permette l'ordinamento dei dati in relazione alle chiavi indicate
+    target_env VARCHAR(64) NULL,      -- ambiente target del wp in quel momento (customField1); determina il ruolo
+    entered_at DATETIME(3) NOT NULL,
+    lock_version INT NOT NULL,
+    CONSTRAINT uq_wp_lock_version UNIQUE (wp_id, lock_version),
+    INDEX idx_wp_timeline (wp_id, entered_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- vista che restituisce la sequenza dei cambi di stato 
-CREATE OR REPLACE VIEW v_wp_clean_events AS -- se la vista non esiste la creo, altrimenti la aggiorno
-WITH ranked_events AS ( -- WITH definisce una CTE(common table expression) che è una tabella temporanea che esiste solo durante l'esecuzione della query
-    SELECT 
-        id,
-        wp_id,
-        wp_subject,
-        project_name,
-        status,
-        entered_at,
-        lock_version,
-        LAG(status) OVER ( -- la funzione LAG permette di recuperare i dati da una riga precedente nello stesso set di risultati
-            PARTITION BY wp_id -- segmento i dati in base al wp
-            ORDER BY entered_at ASC, id ASC -- definisce che le righe debbano essere guardate dal passato verso il futuro
-        ) AS prev_status -- alias assegnato alla funzione LAG
+-- sequenza dei cambi di stato O di ambiente (l'handover cambia solo l'ambiente, quindi va tenuto)
+CREATE OR REPLACE VIEW v_wp_clean_events AS
+WITH ranked_events AS (
+    SELECT
+        id, wp_id, wp_subject, project_name, status, target_env, entered_at, lock_version,
+        LAG(status)     OVER w AS prev_status,
+        LAG(target_env) OVER w AS prev_env
     FROM wp_status_events
+    WINDOW w AS (PARTITION BY wp_id ORDER BY entered_at ASC, id ASC)
 )
-SELECT 
-    id,
-    wp_id,
-    wp_subject,
-    project_name,
-    status,
-    entered_at,
-    lock_version
+SELECT id, wp_id, wp_subject, project_name, status, target_env, entered_at, lock_version
 FROM ranked_events
-WHERE prev_status IS NULL OR status <> prev_status; -- se non c'è una riga precedente significa che stiamo esaminando il primo evento di quel wp
--- status <> prev_status dice che se c'è una riga precedente, la teniamo solo se lo stato attuale è diverso da quello precedente
--- se un utente ha aggiunto un commento, lo stato è identico e la riga viene scartata
+WHERE prev_status IS NULL
+   OR status <> prev_status
+   OR NOT (target_env <=> prev_env);  -- <=> è l'uguaglianza che gestisce anche i NULL
 
--- vista che restituisce la sequenza di eventi in intervalli di tempo, affiancando ad ogni stato il momento d'inizio, di fine e la durata esatta in secondi
+-- intervalli di tempo per stato, con il ruolo derivato dall'ambiente target
 CREATE OR REPLACE VIEW v_wp_time_in_state AS
 SELECT
-    id,
-    wp_id,
-    wp_subject,
-    project_name,
-    status,
+    id, wp_id, wp_subject, project_name, status, target_env,
+    CASE UPPER(target_env) -- introduce condizionalità per definire una mappa delle responsabilità
+        WHEN 'INTEGRATION' THEN 'Sviluppatore'
+        WHEN 'TEST'        THEN 'QA'
+        WHEN 'PERFORMANCE' THEN 'QA'
+        WHEN 'DEMO'        THEN 'PO'
+        WHEN 'PRODUZIONE'  THEN 'PO'
+    END AS role,
     entered_at AS state_entered_at,
     LEAD(entered_at) OVER w AS state_exited_at,   -- NULL per l'ultimo stato del wp
     ROUND(
