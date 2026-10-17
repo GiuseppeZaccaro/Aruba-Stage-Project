@@ -25,9 +25,9 @@ spec:
             type: string
             value:
               - "Ready to test"
-              - "QA completed"
+              - "QA Completed"
               - "DEMO deployed"
-              - "PROD deployed"
+              - "PROD Deployed"
 
     - name: autoClosePatchRequested
       eventSourceName: n8n-eventsource
