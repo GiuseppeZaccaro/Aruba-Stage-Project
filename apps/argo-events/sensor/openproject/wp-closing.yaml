@@ -1,0 +1,160 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Sensor
+metadata:
+  name: wp-closing-sensor
+  namespace: argo-events
+spec:
+  template:
+    container:
+      imagePullPolicy: IfNotPresent
+  
+  eventBusName: default
+
+  dependencies:
+    - name: wpUpdated
+      eventSourceName: openproject-eventsource
+      eventName: openproject
+      filters:
+        data:
+          - path: body.action
+            type: string
+            value:
+              - "work_package:updated"
+          
+          - path: body.work_package._embedded.status.name
+            type: string
+            value:
+              - "Ready to test"
+              - "QA completed"
+              - "DEMO deployed"
+              - "PROD deployed"
+
+    - name: autoClosePatchRequested
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "wp_auto_close_patch"
+ 
+    - name: autoCloseCommentRequested
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "wp_auto_close_add_comment"
+ 
+    - name: autoCloseDiscordRequested
+      eventSourceName: n8n-eventsource
+      eventName: n8n
+      filters:
+        data:
+          - path: body.event_type
+            type: string
+            value:
+              - "wp_auto_close_notify_discord"
+  
+  triggers:
+    - template:
+        name: forward-auto-close-check-n8n
+        conditions: wpUpdated
+        http:
+          url: "http://my-n8n.n8n.svc.cluster.local/webhook/auto-close"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: wpUpdated
+                dataKey: body
+              dest: body
+ 
+    - template:
+        name: patchStatusToClosed
+        conditions: autoClosePatchRequested
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: PATCH
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: autoClosePatchRequested
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: autoClosePatchRequested
+                dataKey: body.lock_version
+              dest: lockVersion
+            - src:
+                dependencyName: autoClosePatchRequested
+                value: "/api/v3/statuses/12"  
+              dest: _links.status.href
+ 
+    - template:
+        name: addAutoCloseComment
+        conditions: autoCloseCommentRequested
+        http:
+          url: "http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/"
+          method: POST
+          host: "openproject.localtest.me:8000"
+          headers:
+            Content-Type: application/json
+          secureHeaders:
+            - name: Authorization
+              valueFrom:
+                secretKeyRef:
+                  name: openproject-api-credentials
+                  key: authorization
+          parameters:
+            - src:
+                dependencyName: autoCloseCommentRequested
+                dataKey: body.work_package_id
+              dest: url
+              operation: append
+            - src:
+                dependencyName: autoCloseCommentRequested
+                value: "/activities"
+              dest: url
+              operation: append
+          payload:
+            - src:
+                dependencyName: autoCloseCommentRequested
+                dataKey: body.comment
+              dest: comment.raw
+ 
+    - template:
+        name: notifyAutoClose
+        conditions: autoCloseDiscordRequested
+        http:
+          url: "https://discord.com/api/webhooks/1541795334559113217/kfKAluue7r68nuUfCX1kNWODAa7rIhwMqKVWPQJFGWiHBIuXftoCtZ380yoxuseVzFwo"
+          method: POST
+          headers:
+            Content-Type: application/json
+          payload:
+            - src:
+                dependencyName: autoCloseDiscordRequested
+                dataTemplate: "WP #{{ .Input.body.work_package_id }} chiuso automaticamente"
+              dest: embeds.0.title
+            - src:
+                dependencyName: autoCloseDiscordRequested
+                value: "3447003"
+              dest: embeds.0.color
+            - src:
+                dependencyName: autoCloseDiscordRequested
+                dataTemplate: "Il task **{{ .Input.body.work_package_subject }}** e' stato portato a `Closed`.\n\n- **Progetto:** {{ .Input.body.project_name }}\n- **Ambienti del progetto:** `{{ .Input.body.environments }}`\n- **Stato finale raggiunto:** `{{ .Input.body.final_status }}`"
+              dest: embeds.0.description
