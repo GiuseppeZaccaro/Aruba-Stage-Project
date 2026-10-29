@@ -1,93 +1,345 @@
-# Gzaccaro Iac
+# gzaccaro-iac
 
+Infrastructure as Code di un sistema di automazione del **Software Development Lifecycle (SDLC)** basato su un'architettura **event-driven**, sviluppato come Proof of Concept per il tirocinio presso Aruba.
 
+Il sistema usa **OpenProject** come unica interfaccia (*single pane of glass*) per gestire e far avanzare un rilascio. Ogni cambio di stato genera eventi che **Argo Events** instrada verso **n8n**, **GitLab**, **Argo CD** e i canali di notifica, senza una pipeline lineare e monolitica.
 
-## Getting started
+> **Stato del progetto:** Proof of Concept in sviluppo attivo. Gli ambienti "edge" (deploy, raccolta metriche) possono essere simulati.
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+---
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+## Indice
 
-## Add your files
+1. [Obiettivi](#obiettivi)
+2. [Architettura](#architettura)
+3. [Flusso di rilascio](#flusso-di-rilascio)
+4. [Componenti e versioni](#componenti-e-versioni)
+5. [Struttura del repository](#struttura-del-repository)
+6. [Prerequisiti](#prerequisiti)
+7. [Quick start](#quick-start)
+8. [Configurazione di OpenProject](#configurazione-di-openproject)
+9. [Workflow n8n](#workflow-n8n)
+10. [Monitoraggio e metriche](#monitoraggio-e-metriche)
+11. [Gestione dei secret](#gestione-dei-secret)
+12. [Troubleshooting](#troubleshooting)
+13. [Documentazione](#documentazione)
+14. [Autori](#autori)
 
-* [Create](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#create-a-file) or [upload](https://docs.gitlab.com/ee/user/project/repository/web_editor.html#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+---
 
+## Obiettivi
+
+- **Single pane of glass**: l'intero ciclo di vita di un rilascio è gestito da OpenProject, che rispecchia lo stato del sistema e ne governa le transizioni con i relativi flussi.
+- **Pipeline event-driven**: al posto di una sequenza lineare di step consecutivi, ogni step è atomico e indipendente, quindi si possono percorrere solo alcune parti del flusso (ad esempio fermarsi in demo senza avere un ambiente di produzione).
+- **Orchestrazione su sistemi multipli**: una singola azione in OpenProject può avviare in parallelo attività su strumenti diversi (build, deploy, notifiche, raccolta di metriche DORA).
+- **Riproducibilità**: tutto ciò che serve per ricreare l'ambiente fuori dalla macchina di sviluppo è versionato in questo repository (Infrastructure as Code).
+
+## Architettura
+
+Il cluster Kind gira in locale, mentre GitLab, Argo CD e i canali di notifica si trovano nella rete aziendale. Il cluster può quindi **solo iniziare le comunicazioni verso l'esterno (egress)** e nessun servizio esterno può chiamarlo in ingresso. Per questo l'architettura effettiva differisce da quella prevista dalla traccia di progetto.
+
+### Architettura effettiva
+
+![Architettura effettiva](docs/img/architettura-effettiva.png)
+
+Dentro il cluster, sul nodo worker, girano OpenProject, Argo Events, n8n, MySQL e Grafana. All'esterno ci sono GitLab, Argo CD e Discord.
+
+- **OpenProject ↔ Argo Events**: OpenProject invia i webhook all'EventSource, e i Sensor aggiornano i work package tramite le API di OpenProject.
+- **Argo Events ↔ n8n**: i Sensor inviano gli eventi a n8n, che li valida e li arricchisce e restituisce l'esito ad Argo Events.
+- **n8n → GitLab e Argo CD**: n8n comunica con i sistemi esterni tramite chiamate in uscita (creazione del branch, build e tag, deploy).
+- **Argo Events → Discord**: tutte le notifiche partono da Argo Events.
+- **n8n → MySQL ← Grafana**: n8n registra gli eventi di cambio stato nel database, che Grafana legge per le dashboard.
+
+### Architettura iniziale (da traccia di progetto)
+
+![Architettura iniziale](docs/img/architettura-iniziale.png)
+
+La traccia prevedeva Argo Events come unico punto di contatto con GitLab, Argo CD e Discord. Con la comunicazione solo in uscita, questo non è realizzabile per i flussi di ritorno da GitLab e Argo CD, quindi la comunicazione con questi due sistemi è stata spostata su n8n.
+
+**Principi di progetto**
+
+- **Argo Events è il punto di contatto per OpenProject e per le notifiche.** Gli eventi di OpenProject e n8n passano da qui, e i Sensor decidono quali azioni eseguire (aggiornare un work package, notificare).
+- **n8n valida, arricchisce e comunica con i sistemi esterni.** Controlla ruolo, assegnatario, transizione e ambiente, recupera i dati mancanti e restituisce l'esito ad Argo Events.
+- **Comunicazione solo via webhook.** Tutti i componenti si scambiano eventi con chiamate HTTP: OpenProject → Argo Events, Argo Events → n8n, n8n → Argo Events e n8n → sistemi esterni.
+- **Due soli EventSource**, uno per OpenProject e uno per n8n, e Sensor separati per responsabilità, organizzati per dominio in `apps/argo-events/sensor/`.
+- **Ambienti indipendenti.** Un progetto può prevedere un sottoinsieme degli ambienti `INTEGRATION`, `TEST`, `PERFORMANCE`, `DEMO`, `PRODUZIONE`, e le transizioni e i ruoli coinvolti si adattano di conseguenza.
+
+## Flusso di rilascio
+
+Il flusso di riferimento che il sistema rende event-driven:
+
+| # | Passo | Strumenti |
+|---|-------|-----------|
+| 1 | Presa in carico | OpenProject |
+| 2 | Build della versione di test | GitLab |
+| 3 | Deploy su ambiente di test/perf | Argo CD |
+| 4 | Esecuzione dei test | GitLab |
+| 5 | Loop di bugfix (merge del fix, ritorno al passo 2) | GitLab |
+| 6 | Verifica ticket e chiusura sessione di test | OpenProject |
+| 7 | Retag dell'immagine di test | GitLab |
+| 8 | Deploy su ambiente di demo | Argo CD |
+| 9 | Verifica ticket e approvazione per la produzione | OpenProject |
+| 10 | Retag dell'immagine di produzione | GitLab |
+| 11 | Deploy su ambiente di produzione | Argo CD |
+
+Ogni passo è atomico: l'assenza di un ambiente non blocca il processo.
+
+### Ciclo di vita di un work package
+
+![Ciclo di vita di un work package](docs/img/ciclo-vita-work-package.png)
+
+Ogni work package attraversa gli stati seguenti. Nello schema il ruolo di Product Owner è indicato come PM.
+
+| Fase | Stati | Chi agisce | Come avviene la transizione |
+|------|-------|------------|-----------------------------|
+| Sviluppo | `New` → `Confirmed` → `In progress` | Sviluppatore | Presa in carico manuale. Alla creazione del branch su GitLab il work package passa a `In progress`, e se la creazione fallisce torna a `Confirmed` |
+| Build | `In progress` → `Ready to test` | Automatica | Alla build si verifica il tag dell'immagine: se non è corretto, si rifà la build |
+| Test | `Ready to test` → `In testing` → `Deployed` / `Deploy failed` | QA | Presa in carico manuale del QA, poi esito del deploy su Argo CD |
+| Bugfix | `Deployed` / `Deploy failed` → `Bug Fix` → `Ready to test` | Sviluppatore | Il fix riporta il work package al test |
+| Chiusura test | `Deployed` → `QA completed` | PO | Retag dell'immagine da test a produzione |
+| Demo (opzionale) | `Ready for DEMO` → `Deploying demo` → `Demo deployed` / `Demo deploy failed` | PO | Esito del deploy. In caso di errore si ritenta da `Ready for DEMO` |
+| Produzione | `Ready for PROD` → `Deploying prod` → `Prod deployed` / `Prod deploy failed` → `Closed` | PO | Esito del deploy. In caso di errore si ritenta da `Ready for PROD` |
+
+Dopo `QA completed` il PO decide se passare dalla demo: in caso contrario si va direttamente a `Ready for PROD`.
+
+## Componenti e versioni
+
+Release Helm installate sul cluster:
+
+| Componente | Release | Namespace | Chart | App version |
+|------------|---------|-----------|-------|-------------|
+| Argo Events | `argo-events` | `argo-events` | `argo-events-2.4.23` | v1.9.11 |
+| Ingress NGINX | `ingress-nginx` | `ingress-nginx` | `ingress-nginx-4.15.1` | 1.15.1 |
+| n8n | `my-n8n` | `n8n` | `n8n-0.23.0` | 1.33.1 |
+| OpenProject | `openproject` | `openproject` | `openproject-13.10.2` | 17.7.2 |
+| Grafana | `grafana` | `monitoring` | `grafana-10.5.15` | 12.3.1 |
+| MySQL | `mysql` | `monitoring` | `mysql-14.0.3` | 9.4.0 |
+
+Altri componenti:
+
+- **Kind** (Kubernetes in Docker): cluster locale `tesi-cluster`, con un nodo control-plane e un nodo worker.
+- **Argo Events EventBus**: JetStream 2.10.10.
+- **GitLab**: esterno al cluster (rete aziendale), usato per branch, build e tag delle immagini.
+- **Argo CD**: esterno al cluster (rete aziendale), gestisce i deploy applicativi.
+- **Discord / Webex**: canali di notifica (Discord come canale di test, Webex previsto in seguito).
+
+## Struttura del repository
+
+```text
+.
+├── Makefile                  # Target per installare e gestire i componenti
+├── bootstrap.sh              # Ricrea l'ambiente da zero
+├── start-kind.sh             # Avvio dei nodi container
+├── preload_helm_images.sh    # Pre-caricamento delle immagini nel cluster
+├── dump_cluster.sh           # Dump dello stato del cluster
+├── values.yaml
+├── zscaler.crt               # CA del proxy aziendale (Zscaler)
+├── platform/
+│   └── kind/
+│       └── kind.yaml         # Configurazione del cluster Kind
+├── apps/
+│   ├── ingress-nginx/        # values.yaml dell'ingress controller
+│   ├── openproject/          # values.yaml + PV/PVC per PostgreSQL
+│   ├── N8N/                  # values.yaml + persistenza e PostgreSQL
+│   ├── argo-events/
+│   │   ├── values-secrets.yaml
+│   │   ├── eventbus/         # EventBus (JetStream)
+│   │   ├── eventsources/     # EventSource: n8n, openproject
+│   │   └── sensor/           # Sensor, organizzati per dominio
+│   │       ├── argo-CD/      # esito dei deploy (success / failed)
+│   │       ├── gitlab/       # build e tag delle immagini di sviluppo
+│   │       ├── notifiche/    # notifiche su GitLab, n8n, work package
+│   │       └── openproject/  # transizioni di stato, validazione, chiusura, rollback
+│   └── monitoring/           # Grafana, MySQL, schema del DB, storage
+├── n8n_workflows/            # Workflow n8n esportati in JSON
+└── docs/                     # Documentazione di progetto e di studio
+    └── img/                  # Schemi di architettura e ciclo di vita
 ```
-cd existing_repo
-git remote add origin https://gitlab.aruba.it/dev-ops/formazione/tesi/gzaccaro-iac.git
-git branch -M main
-git push -uf origin main
+
+### `apps/`
+
+Contiene i `values.yaml` e i manifest per configurare i chart Helm. Per OpenProject e n8n include anche i manifest per la **persistenza locale** (PV/PVC con `hostPath` sul nodo worker). Per Argo Events contiene **solo manifest di Custom Resource** (EventBus, EventSource, Sensor). La cartella `monitoring/` contiene la configurazione di Grafana e MySQL, compreso lo schema del database delle metriche (`schema.sql`).
+
+### `n8n_workflows/`
+
+Workflow n8n esportati in JSON, importabili dall'interfaccia di n8n.
+
+### `platform/kind/`
+
+Configurazione del cluster Kind: un control-plane e un worker, con la CA Zscaler iniettata via `containerdConfigPatches` per i registry usati e un volume `hostPath` del worker montato in `/data` per i volumi persistenti.
+
+### `docs/`
+
+Documentazione generica: `commands.md` e `ingress-controller.md` sono appunti di studio con comandi e concetti utili, mentre i documenti `.docx` e `.pdf` (proposta di tesi, stato dell'arte) sono la documentazione teorica del progetto.
+
+## Prerequisiti
+
+Ambiente di sviluppo: Windows con WSL2 (Ubuntu 22.04). Versioni con cui il progetto è stato sviluppato:
+
+| Strumento | Versione |
+|-----------|----------|
+| Docker | 29.7.1 |
+| [kind](https://kind.sigs.k8s.io/) | v0.27.0 (Kubernetes v1.32.5) |
+| `kubectl` | v1.36.3 |
+| [Helm](https://helm.sh/) | v3.21.3 |
+| `make` | 4.3 |
+| `jq` | 1.6 |
+
+Prima del bootstrap servono inoltre:
+
+- l'accesso in VPN alla rete Aruba, per raggiungere GitLab e gli altri strumenti esterni;
+- i privilegi `sudo`, usati per assegnare i permessi alle cartelle dei volumi persistenti;
+- il file `apps/argo-events/values-secrets.yaml` (vedi [Gestione dei secret](#gestione-dei-secret));
+- la CA aziendale Zscaler in formato PEM nel path indicato da `ZSCALER_CERT` in `bootstrap.sh` (di default `/mnt/c/certificato/zscaler.cer`);
+- la cartella dei dati sull'host (di default `~/tirocinio-data`, creata dal bootstrap), che deve coincidere con l'`extraMount` del worker in `platform/kind/kind.yaml`. Adatta in `kind.yaml` anche gli altri path che dipendono dalla tua macchina.
+
+> **Rete aziendale:** dietro il proxy Zscaler il cluster non può scaricare le immagini. Il bootstrap le scarica sull'host e le importa nei nodi Kind, e la CA aziendale è montata nei nodi tramite `platform/kind/kind.yaml`.
+
+## Quick start
+
+```bash
+# 1. Clonare il repository
+git clone https://gitlab.aruba.it/dev-ops/formazione/tesi/gzaccaro-iac.git
+cd gzaccaro-iac
+
+# 2. Creare cluster e architettura (equivale a ./bootstrap.sh)
+make platform
+
+# 3. Configurare OpenProject
+make azzerare-ritardo-op
+make sblocco-protezione-SSRF-op
+
+# 4. Verificare lo stato
+make status
 ```
 
-## Integrate with your tools
+`make platform` esegue in sequenza:
 
-* [Set up project integrations](https://gitlab.aruba.it/dev-ops/formazione/tesi/gzaccaro-iac/-/settings/integrations)
+1. verifica dei prerequisiti e dei file richiesti;
+2. creazione del cluster Kind `tesi-cluster` (se esiste già chiede conferma; `FORCE_RECREATE=true` lo ricrea senza chiedere);
+3. download delle immagini sull'host e import nei nodi (`SKIP_PRELOAD=true` salta questo passo);
+4. namespace e Ingress NGINX;
+5. Argo Events, con i Secret definiti in `values-secrets.yaml`;
+6. OpenProject, con il volume persistente di PostgreSQL;
+7. n8n, con i suoi volumi persistenti e PostgreSQL;
+8. EventBus, EventSource e Sensor;
+9. riepilogo di release, volumi e pod.
 
-## Collaborate with your team
+I due comandi del passo 3 vanno lanciati quando OpenProject è pronto:
 
-* [Invite team members and collaborators](https://docs.gitlab.com/ee/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/ee/user/project/merge_requests/creating_merge_requests.html)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/ee/user/project/issues/managing_issues.html#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/ee/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+- `azzerare-ritardo-op` azzera il buffer di 5 minuti con cui OpenProject aggrega le modifiche, così ogni modifica genera subito il suo evento.
+- `sblocco-protezione-SSRF-op` consente a OpenProject di inviare webhook verso gli IP privati del cluster.
 
-## Test and Deploy
+Dopo il bootstrap restano da fare a mano:
 
-Use the built-in continuous integration in GitLab.
+1. importare i workflow di `n8n_workflows/` in n8n e configurare le credenziali (GitLab, OpenProject);
+2. configurare in OpenProject ruoli, workflow di stato, campi personalizzati e webhook (vedi sotto);
+3. installare MySQL e Grafana e applicare `apps/monitoring/schema.sql` al database delle metriche.
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ee/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/ee/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/ee/topics/autodevops/requirements.html)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/ee/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ee/ci/environments/protected_environments.html)
+<!-- TODO: MySQL e Grafana non sono ancora installati dal bootstrap né dal Makefile. Aggiungere i target o descrivere i comandi Helm. -->
+<!-- TODO: verificare deploy-app.sh, restore-state.sh e backup/ (usati da `make app` e `make restore`) e documentarli o rimuoverli dal Makefile. -->
 
-***
+### Comandi utili
 
-# Editing this README
+| Comando | Effetto |
+|---------|---------|
+| `make help` | Elenco dei comandi disponibili |
+| `make status` | Stato di nodi e pod di OpenProject |
+| `make cluster-up` / `make cluster-down` | Crea o elimina il cluster Kind (senza preload delle immagini) |
+| `make explore-json SENSOR=<nome> [FILTER=<parola>]` | Mostra le coppie chiave-valore dei payload ricevuti da un Sensor |
+| `./start-kind.sh` | Riavvia i nodi Kind e i pod di OpenProject dopo un riavvio del PC |
 
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
 
-## Suggestions for a good README
+## Configurazione di OpenProject
 
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
+Esiste **un solo tipo di work package, `Rilascio`**, condiviso da tutti i ruoli, con un workflow di stati distinto per ciascun ruolo.
 
-## Name
-Choose a self-explaining name for your project.
+**Ruoli:** ogni ruolo opera solo sugli ambienti assegnati.
 
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
+| Ruolo | Ambienti | Responsabilità | Stati principali |
+|-------|----------|----------------|------------------|
+| Sviluppatore | `INTEGRATION` | Sviluppo, senza potere decisionale | new, confirmed, in progress, developed, on hold, rejected |
+| QA | `TEST`, `PERFORMANCE` | Test del prodotto realizzato dallo Sviluppatore | new, ready to test, in testing, tested, test failed, on hold |
+| PO (Product Owner) | `DEMO`, `PRODUZIONE` | Amministra Sviluppatore e QA, gestisce deploy demo e produzione | unione degli stati di Sviluppatore e QA, più quelli di deploy |
 
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
+Le transizioni sono in parte manuali (presa in carico) e in parte automatiche, scatenate da eventi, come la creazione del branch o la fine della pipeline GitLab.
 
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+**Campi personalizzati principali**
 
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
+| ID | Campo | Livello | Uso |
+|----|-------|---------|-----|
+| `customField1` | Ambiente target | work package | Ambiente su cui opera l'attività |
+| `customField3` | Tipo di rilascio (patch / minor / major) | work package | Prefisso del branch GitLab |
+| `customField7` | Tag immagine | work package | Tag dell'immagine prodotta dalla build |
+| `customField9` | Path GitLab | work package | url del repo GitLab |
+| `customField11` | Ambienti di progetto | progetto | Ambienti abilitati per il progetto |
+| `customField13` | dev-tag-verified | work package | flag di controllo sulla verifica del tag |
+| `customField14` | Deployed | work package | flag che stabilisce se il deploy è avvenuto correttamente |
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+## Workflow n8n
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+Tutti i workflow partono da un webhook, tranne `gitlab_build_tag`, che parte da un form di n8n.
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+| File | Webhook | Scopo |
+|------|---------|-------|
+| `wp_validation.json` | `wp-validation` | Valida un work package (ruolo e assegnatario coerenti con l'ambiente target, handover QA, deleghe), lo porta in `rejected` se non valido e gestisce la promozione dell'ambiente target |
+| `branch_creation_workflow.json` | `branch-workflow` | Verifica ruolo e transizione di stato, valida il path GitLab, crea il branch e ne verifica l'esito. In caso di errore riporta il work package a `New` e commenta il motivo |
+| `gitlab_build_tag.json` | form di n8n | Avvia la pipeline GitLab, valida il tag dell'immagine, lo salva sul work package e, per i tag di test, porta il work package a `Ready to test` |
+| `fromDevelopedToBugFix.json` | `developToBugFix` | Reimposta il flag `developed` quando un work package passa a bugfix |
+| `Check_TEST_wp.json` | `check-test-wp` | Valida il tag in ambiente di test (formato e collisioni con i tag del repository GitLab) e commenta l'esito |
+| `Sync_Request_Test.json` | `sync-test` | Avvia la sincronizzazione del deploy di test, ne controlla la salute e riporta l'esito. In caso di errore riporta il work package a `Ready to test` |
+| `retag_image_testToProd.json` | `qaCompletedToRetag` | Alla transizione a `QA completed` avvia la pipeline di retag, ne controlla l'esito e aggiorna il tag dell'immagine |
+| `Deploy_demo.json` | `deploy-demo` | Verifica la transizione, avvia la sincronizzazione, controlla la salute del deploy e riporta l'esito |
+| `Deploy_prod.json` | `deploy-prod` | Come `Deploy_demo`, per l'ambiente di produzione |
+| `pm_tag_check.json` | `check-pm-wp` | Valida il tag lato PO (formato, duplicati in OpenProject, esistenza e unicità del tag di produzione) e commenta l'esito |
+| `wp_auto_close.json` | `auto-close` | Porta il work package a `Closed` dopo il rilascio, attendendo con tentativi ripetuti il completamento del retag |
+| `notifiche_updated.json` | `notifiche-updated` | Estrae le modifiche di work package e progetto e le invia per la notifica |
+| `send_data_db.json` | `send-data-db` | Scrive gli eventi di cambio stato nel database MySQL delle metriche |
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+## Monitoraggio e metriche
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+I cambi di stato dei work package sono registrati nella tabella `wp_status_events` del database MySQL `metriche_db`, con le viste `v_wp_clean_events` e `v_wp_time_in_state`. Grafana (datasource MySQL) li usa per le dashboard sui tempi di permanenza in ciascuno stato e sulla durata totale per progetto e ruolo, come base per le metriche DORA.
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+## Gestione dei secret
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+`apps/argo-events/values-secrets.yaml` definisce i Secret Kubernetes creati insieme ad Argo Events nei namespace `argo-events` e `n8n`.
 
-## License
-For open source projects, say how it is licensed.
+## Troubleshooting
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+| Sintomo | Causa probabile | Soluzione |
+|---------|-----------------|-----------|
+| `ImagePullBackOff` / errori TLS nel pull delle immagini | Proxy Zscaler che intercetta il TLS | Scaricare le immagini sull'host e importarle nei nodi Kind; verificare la CA in `kind.yaml` |
+| Argo Events ignora `imagePullPolicy: IfNotPresent` | In v1.9.11 il controller forza `imagePullPolicy: Always` | Usare immagini pre-caricate e verificare la policy effettiva sui pod generati |
+| GitLab o Argo CD non riescono a contattare il cluster | Il cluster Kind è locale e la rete Aruba non può raggiungerlo in ingresso | Le comunicazioni devono partire dal cluster (egress), tramite n8n; non configurare callback in ingresso |
+| Un campo personalizzato non compare nel payload del webhook | Campo non associato al Type, non attivo sul progetto o senza valore | Controllare Form configuration e attivazione sul progetto, e impostare un valore |
+| Il trigger scatta su modifiche non di stato | OpenProject emette `work_package:updated` per ogni modifica | Filtrare sullo stato corrente e validare la transizione in n8n |
+| Dati persi dopo la ricreazione del cluster | I volumi `hostPath` dipendono dal path montato sul worker | Controllare il mount in `kind.yaml` e i PV in `apps/` |
+
+
+### Immagini container
+
+Dietro il proxy Zscaler le immagini non vengono scaricate dal cluster: si scaricano sull'host e si importano nei nodi Kind (vedi [Prerequisiti](#prerequisiti)). Le immagini in esecuzione sul cluster sono:
+
+| Componente | Immagine |
+|------------|----------|
+| Kubernetes v1.32.5 (nodi Kind) | `kindest/node@sha256:e3b2327e3a5ab8c76f5ece68936e4cafaa82edf58486b769727ab0b3b97a5b0d` |
+| Sistema Kubernetes | `registry.k8s.io/kube-apiserver:v1.32.5`, `kube-controller-manager:v1.32.5`, `kube-scheduler:v1.32.5`, `kube-proxy:v1.32.5`, `registry.k8s.io/etcd:3.5.16-0`, `registry.k8s.io/coredns/coredns:v1.11.3` |
+| Rete e storage di Kind | `kindest/kindnetd:v20250512-df8de77b`, `kindest/local-path-provisioner:v20250214-acbabc1a` |
+| Ingress NGINX | `registry.k8s.io/ingress-nginx/controller:v1.15.1` |
+| Argo Events | `quay.io/argoproj/argo-events:v1.9.11` |
+| EventBus (NATS JetStream) | `nats:2.10.10`, `natsio/nats-server-config-reloader:0.14.0`, `natsio/prometheus-nats-exporter:0.14.0` |
+| n8n | `n8nio/n8n:1.33.1` |
+| PostgreSQL (n8n) | `postgres:16` |
+| OpenProject | `openproject/openproject:17.7.2-slim`, `openproject/hocuspocus:release-338001b2` |
+| PostgreSQL (OpenProject) | `bitnamilegacy/postgresql:15.4.0-debian-11-r45` |
+| Memcached (OpenProject) | `bitnamilegacy/memcached:1.6.24-debian-12-r0` |
+| Grafana | `grafana/grafana:12.3.1` |
+| MySQL | `bitnami/mysql:9.4.0-debian-12-r1` |
+
+
+## Documentazione
+
+- [`docs/commands.md`](docs/commands.md): comandi utili.
+- [`docs/ingress-controller.md`](docs/ingress-controller.md): note sull'ingress controller.
+- [`docs/Proposta_tesi_SDLC_event_driven.docx`](docs/Proposta_tesi_SDLC_event_driven.docx): proposta di tesi.
+- [`docs/Stato dell'arte definitivo.pdf`](docs/Stato%20dell%27arte%20definitivo.pdf): stato dell'arte.
