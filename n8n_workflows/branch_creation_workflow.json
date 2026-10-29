@@ -1,0 +1,888 @@
+{
+  "name": "branch-creation-workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "branch-workflow",
+        "options": {}
+      },
+      "id": "85366804-77c5-4bec-98b2-ea864997b546",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        560,
+        180
+      ],
+      "webhookId": "2ff4967a-0594-4fef-8b89-1315dff9b1f3"
+    },
+    {
+      "parameters": {
+        "url": "http://openproject.openproject.svc.cluster.local:8080/api/v3/memberships",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filters",
+              "value": "={{ JSON.stringify([ { project: { operator: \"=\", values: [ String($json.body?.project_id ?? '') ] } }, { principal: { operator: \"=\", values: [ String($json.body?.actor_id ?? '') ] } } ]) }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/hal+json"
+            },
+            {
+              "name": "=Host",
+              "value": "openproject.localtest.me:8000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4cab8e19-a681-4a2d-bcbe-81a88c879e4d",
+      "name": "Verifica ruolo developer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        780,
+        180
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/{{ $('Webhook').first().json.body.work_package_id }}/activities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Host",
+              "value": "openproject.localtest.me:8000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ded559f8-6ed0-4b99-9a07-f1ef7500b863",
+      "name": "Validazione passaggio di stato",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1000,
+        180
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Funzione per il parsing sicuro di stringhe JSON\n//permette di trasformare testo gresso in un oggetto JS navigabile\nfunction parseIfString(val) {\n  if (typeof val === 'string') { //controllo che il dato passato sia un stringa\n    try {\n      return JSON.parse(val);//conversione da stringa ad oggetto\n    } catch (e) { //ritorna oggetto vuoto se la stringa è malformata per non bloccare l'esecuzione\n      return {};\n    }\n  }\n  return val || {};\n}\n\n// 1. Recupero dati grezzi dai nodi precedenti\nconst webhookNode = $('Webhook').first().json;\nconst webhookBody = webhookNode.body || webhookNode; //alcune chiamate Webhook incapsulano i dati dentro la chiave body, mentre altre li espongono direttamente alla radice\n\nconst membershipsNode = $('Verifica ruolo developer').first().json;\nconst membershipsData = parseIfString(membershipsNode.data || membershipsNode);\n\nconst activitiesNode = $('Validazione passaggio di stato').first().json;\nconst activitiesData = parseIfString(activitiesNode.data || activitiesNode);\n\n// 2. Controllo 1: Verifica Ruolo \"Sviluppatore\"\nconst membershipsList = membershipsData._embedded?.elements || [];\n//trasforma un elenco compresso di oggetti annidati in un array piatto di stringhe pulite e normalizzate\n//flatMap estrae tutti i sottoarray e li schiaccia in un'unica lista\n//map estrae e pulisce il nome del ruolo\nconst userRoles = membershipsList\n  .flatMap(m => m._links?.roles || [])\n  .map(r => (r.title || '').trim().toLowerCase());\n\n//some permette di verificare se almeno uno dei ruoli soddisfa i requisiti\nconst isDeveloper = userRoles.some(role => \n  role === 'sviluppatore' || role.includes('sviluppatore') || role.includes('developer')\n);\n\n// 3. Controllo 2: L'autore dell'evento coincide con l'assegnatario\nconst actorId = String(webhookBody.actor_id || '');\nconst parsedAssignee = parseIfString(webhookBody.assignee);\nconst assigneeId = String(parsedAssignee.id || '');\n\nconst isAssignee = (actorId !== '') && (actorId === assigneeId);\n\n// 4. Controllo 3: Transizione da New a Confirmed nell'ultima activity\nconst activitiesList = activitiesData._embedded?.elements || [];\nconst lastActivity = activitiesList[activitiesList.length - 1] || {};\nconst details = lastActivity.details || [];\n\nconst isNewToConfirmed = details.some(d => {\n  const rawText = (d.raw || '').toLowerCase();\n  return rawText.includes('from new to confirmed') || rawText.includes('da nuovo a confermato');\n});\n\n// 5. Valutazione finale\nconst isValid = isDeveloper && isAssignee && isNewToConfirmed;\n\nreturn [{\n  json: {\n    isValid,\n    checks: {\n      isDeveloper,\n      isAssignee,\n      isNewToConfirmed\n    },\n    work_package_id: webhookBody.work_package_id,\n    project_id: webhookBody.project_id,\n    actor_id: actorId,\n    actor_name: webhookBody.actor_name,\n    subject: webhookBody.subject,\n    release_type: webhookBody.release_type\n  }\n}];"
+      },
+      "id": "585ed692-f7cc-47f2-9f6e-8badf06f501a",
+      "name": "Flag condizioni richiesta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const webhookData = $('Webhook').first().json;\nconst body = webhookData.body || webhookData;\n\n//mappa host GitLba->token: accede alle variabili d'ambiente e se non configurate utilizza token come fallback\nconst TOKEN_REGISTRY = {\n  \"gitlabdev.aruba.it\": $env.GITLAB_ARUBA_TOKEN || $env.token\n  // \"gitlab.com\": $env.GITLAB_COM_TOKEN\n};\n//estrazione e pulizia del path\nconst rawInput = (body.path_gitlab || \"\")\n  .toString() //tratta il path come stringa\n  .replace(/[\\u200B-\\u200D\\uFEFF]/g, '') //rimuove caratteri zero-width\n  .replace(/^[\"']|[\"']$/g, '')//rimuove virgolette\n  .trim();\n\n// Formato URL già garantito da OpenProject\n// qui il parsing serve solo per estrarre host/path, non per validare.\nconst urlPattern = /^(?:(https?):\\/\\/)?([^\\/\\s:]+)(?::\\d+)?(?:\\/(.*))?$/i;\nconst match = rawInput.match(urlPattern);//cattura le \"porzioni\" dell'URL\n\nconst protocol = match[1] ? match[1].toLowerCase() : \"https\";\nconst host = match[2].toLowerCase();\nconst rawProjectPath = match[3] || \"\";//path grezzo del progetto\nconst projectPath = rawProjectPath.replace(/\\.git$/, '').replace(/\\/+$/, '').trim();//rimuove un eventuale suffisso .git ed eventuali / finali ripetuti e spazi residui\n\nconst token = TOKEN_REGISTRY[host];\n\nif (!token) {\n  return {\n    json: {\n      ...body,\n      is_valid: false,\n      error_message: `Nessun token configurato nel cluster per l'host '${host}'.`\n    }\n  };\n}\n\nconst wpId = body.work_package_id || 'task';\nconst rawSubject = body.subject || 'task';\n\n// Pulisce il subject rendendolo compatibile con Git\nconst cleanSubject = rawSubject\n  .toLowerCase()\n  .trim()\n  .replace(/[\\s_]+/g, '-')\n  .replace(/[^a-z0-9\\-]/g, '')\n  .replace(/-+/g, '-')\n  .replace(/^-|-$/g, '');\n\nconst sanitizedBranch = `${cleanSubject}-wp${wpId}`;\n\nreturn {\n  json: {\n    ...body,\n    is_valid: true,\n    gitlab_base_url: `${protocol}://${host}`,\n    gitlab_clean_path: projectPath,\n    gitlab_project_encoded: encodeURIComponent(projectPath),//metodo nativo Javascript per codificare una stringa in modo che possa essere inserita in sicurezza in un URL: trasforma caratteri non sicuri nella loro rappresentazione esadecimale (/ -> %2F)\n    gitlab_token: token,\n    target_branch_name: sanitizedBranch\n  }\n};"
+      },
+      "id": "b8d56512-23e0-4d00-b487-b0309da4ae29",
+      "name": "Validazione path GitLab",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1660,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "fa7e31ab-9c1a-4ac8-8a4b-22c0b50024ef",
+              "leftValue": "={{ $json.isValid }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3ab0d377-6277-468c-9b65-dbbb7a8e7e7e",
+      "name": "è valido?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "b46dc712-f26a-4c37-8ae2-40039b4886b9",
+              "leftValue": "={{ $json.is_valid }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "92ff397f-ae5e-490d-a252-2323b1670128",
+      "name": "Path GitLab valido?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1860,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "75409ed0-def6-429b-8b8d-48c5b438c53d",
+              "name": "ref",
+              "value": "={{ $json.default_branch }}",
+              "type": "string"
+            },
+            {
+              "id": "294832c2-1682-4954-a958-d824515765e1",
+              "name": "gitlab_base_url",
+              "value": "={{ $('Path GitLab valido?').item.json.gitlab_base_url }}",
+              "type": "string"
+            },
+            {
+              "id": "0ef62ccc-7db4-472b-bba8-d7e6d6768005",
+              "name": "gitlab_project_encoded",
+              "value": "={{ $('Path GitLab valido?').item.json.gitlab_project_encoded }}",
+              "type": "string"
+            },
+            {
+              "id": "20a9a117-ed10-4c8b-89ea-456961345702",
+              "name": "gitlab_token",
+              "value": "={{ $('Path GitLab valido?').item.json.gitlab_token }}",
+              "type": "string"
+            },
+            {
+              "id": "3abc0cea-a838-434b-831e-c93a740e6167",
+              "name": "branch",
+              "value": "={{ $('Path GitLab valido?').item.json.target_branch_name }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3b903dde-1630-46e2-ab3b-484ef7f1f6d2",
+      "name": "Payload branch",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [
+        2280,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.gitlab_base_url }}/api/v4/projects/{{ $json.gitlab_project_encoded }}/repository/branches",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "PRIVATE-TOKEN",
+              "value": "={{ $json.gitlab_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"branch\": \"{{ $json.branch }}\",\n  \"ref\": \"{{ $json.ref }}\"\n}",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "b3e7965e-2109-4be3-990c-de71f3b5a3ce",
+      "name": "Branch Creation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2440,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.gitlab_base_url }}/api/v4/projects/{{ $json.gitlab_project_encoded }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "PRIVATE-TOKEN",
+              "value": "={{ $json.gitlab_token }}"
+            }
+          ]
+        },
+        "options": {
+          "allowUnauthorizedCerts": true
+        }
+      },
+      "id": "255d8dbc-1e24-4738-a4ed-f89df8d8e6b4",
+      "name": "Get name default-branch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2120,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "291aff0f-d65c-43ca-b507-bff4d0154768",
+      "name": "Status branch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        3240,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "faacb6b1-bb23-4d74-92c1-2024ed0aea78",
+              "name": "failure_reasons",
+              "value": "={{ Object.fromEntries(Object.entries($json.checks).filter(([key, value]) => value === false)) }}",
+              "type": "object"
+            },
+            {
+              "id": "b4f1439d-6045-4697-87f4-d5f910f5dcf3",
+              "name": "work_package_id",
+              "value": "={{ $('Webhook').item.json.body.work_package_id }}",
+              "type": "string"
+            },
+            {
+              "id": "d098cf84-2cc5-44c7-9ef5-62237c19246e",
+              "name": "subject",
+              "value": "={{ $('Webhook').item.json.body.subject }}",
+              "type": "string"
+            },
+            {
+              "id": "43070008-37d2-48b3-b476-086b310ce18a",
+              "name": "actor_name",
+              "value": "={{ $('Webhook').item.json.body.actor_name }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "96e5f6df-1c00-4d1a-bef1-f2b8724c72e2",
+      "name": "Payload notifica failure",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [
+        1660,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "0e6e43f3-ea30-4b54-be50-40241050275e",
+      "name": "Invio motivazioni fallimento creazione del branch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1860,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "874f7210-847c-4cdc-8ea3-035236615d83",
+              "name": "status",
+              "value": "={{ $('Branch Creation').first().json.name && $json.name === $('Payload branch').first().json.branch ? 'success' : 'failure' }}",
+              "type": "string"
+            },
+            {
+              "id": "4b537fc7-2a7a-4017-b664-966920ce5506",
+              "name": "work_package_id",
+              "value": "={{ $('Flag condizioni richiesta').first().json.work_package_id }}",
+              "type": "string"
+            },
+            {
+              "id": "c8aa15a1-4651-4ad0-aa7f-cec1c5138030",
+              "name": "lock_version",
+              "value": "={{ $('Validazione path GitLab').first().json.lock_version }}",
+              "type": "number"
+            },
+            {
+              "id": "21732764-237a-44f6-b4ff-aaf120dcfdab",
+              "name": "subject",
+              "value": "={{ $('Validazione path GitLab').first().json.subject }}",
+              "type": "string"
+            },
+            {
+              "id": "c541f676-b7dd-4385-b9e7-a54a631ab616",
+              "name": "author",
+              "value": "={{ $('Validazione path GitLab').first().json.actor_name }}",
+              "type": "string"
+            },
+            {
+              "id": "73d58620-8178-40f1-a497-98400fb4be65",
+              "name": "branch_name",
+              "value": "={{ $('Payload branch').first().json.branch }}",
+              "type": "string"
+            },
+            {
+              "id": "3d9d7f46-645d-4def-ab6d-2856a4feeac9",
+              "name": "error_message",
+              "value": "={{ (() => {\n  const c = $('Branch Creation').first().json;\n  if (c.name && $json.name) return '';\n  if (!c.name) return typeof c.message === 'object' ? JSON.stringify(c.message) : (c.message || c.error || 'Errore sconosciuto nella chiamata alle API di GitLab');\n  return 'Il branch risulta creato ma non è presente su GitLab dopo la verifica';\n})() }}",
+              "type": "string"
+            },
+            {
+              "id": "dee13dd7-295e-404b-87bc-7ad5fd9b057f",
+              "name": "event_type",
+              "value": "={{ $('Branch Creation').first().json.name && $json.name === $('Payload branch').first().json.branch ? 'branch_created_success' : 'branch_creation_failed' }}",
+              "type": "string"
+            },
+            {
+              "id": "16e1884e-1356-4726-b364-f327793ef063",
+              "name": "branch_url",
+              "value": "={{ ($json.web_url || '').trim() }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3520087e-ab64-4bcf-8088-9c566d847772",
+      "name": "Payload branch per Argo",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.3,
+      "position": [
+        2820,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "error_message",
+              "value": "={{ $('Validazione path GitLab').item.json.error_message}}"
+            },
+            {
+              "name": "work_package_id",
+              "value": "={{ $('Webhook').item.json.body.work_package_id }}"
+            },
+            {
+              "name": "subject",
+              "value": "={{ $('Webhook').item.json.body.subject }}"
+            },
+            {
+              "name": "is_valid",
+              "value": "={{ $('Validazione path GitLab').item.json.is_valid}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2b35a12b-73bc-4799-b074-470c9a371bae",
+      "name": "Token errato o assente",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2120,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "a8477114-09de-463e-b1a5-5ba44f3c0e4b",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3440,
+        -220
+      ],
+      "webhookId": "3ca4e7d7-6c01-4d53-8afa-ca0ca8874fb8"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"branch_created_add_comment\",\n  \"work_package_id\": {{ $('Payload branch per Argo').first().json.work_package_id }},\n  \"branch_name\": \"{{ $('Payload branch per Argo').first().json.branch_name }}\",\n  \"branch_url\": \"{{ $('Payload branch per Argo').first().json.branch_url.trim() }}\",\n  \"author\": \"{{ $('Payload branch per Argo').first().json.author }}\"\n}",
+        "options": {}
+      },
+      "id": "d5457740-ac1a-42a2-8372-31c8d622dfec",
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        3600,
+        -220
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "58769168-3ca4-413b-bc79-b4a12183bd9d",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "=success",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "99efbfd4-b429-4ea3-9e39-1526a542daa3",
+      "name": "Branch creato con successo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3040,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content_Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  {\n    \"event_type\": \"branch_rollback_to_new\",\n    \"work_package_id\": $json.work_package_id,\n    \"lock_version\": $json.lock_version,\n    \"subject\": $json.subject,\n    \"author\": $json.author,\n    \"target_status_id\": 1\n  }\n}}",
+        "options": {}
+      },
+      "id": "dabb9f24-8aff-4db0-a221-477656119fd9",
+      "name": "Rollback stato a New",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        3240,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "6252efb7-f9c5-4922-bfcb-c6c4756d6230",
+      "name": "Wait1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        3440,
+        20
+      ],
+      "webhookId": "07dcfcfe-04dd-4b03-ad03-f29cb2e87659"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  {\n    \"event_type\": \"branch_creation_failed_comment\",\n    \"work_package_id\": $('Payload branch per Argo').first().json.work_package_id,\n    \"author\": $('Payload branch per Argo').first().json.author,\n    \"error_message\": $('Payload branch per Argo').first().json.error_message,\n    \"branch_name\": $('Validazione path GitLab').first().json.target_branch_name\n  }\n}}",
+        "options": {}
+      },
+      "id": "95bb5abc-fb7a-4d38-92ee-af6f2fbec18d",
+      "name": "Commento fallimento branch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        3600,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=  {{ $('Payload branch').first().json.gitlab_base_url }}/api/v4/projects/{{ $('Payload branch').first().json.gitlab_project_encoded }}/repository/branches/{{ encodeURIComponent($('Payload branch').first().json.branch) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          }
+        }
+      },
+      "id": "dbfbabac-2b86-401c-973c-7f59e5e152df",
+      "name": "Verifica branch su GitLab",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2620,
+        -100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "8aboPibUGFKtLv3k",
+          "name": "GitLab Token"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Verifica ruolo developer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verifica ruolo developer": {
+      "main": [
+        [
+          {
+            "node": "Validazione passaggio di stato",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validazione passaggio di stato": {
+      "main": [
+        [
+          {
+            "node": "Flag condizioni richiesta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flag condizioni richiesta": {
+      "main": [
+        [
+          {
+            "node": "è valido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validazione path GitLab": {
+      "main": [
+        [
+          {
+            "node": "Path GitLab valido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "è valido?": {
+      "main": [
+        [
+          {
+            "node": "Validazione path GitLab",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Payload notifica failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Path GitLab valido?": {
+      "main": [
+        [
+          {
+            "node": "Get name default-branch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Token errato o assente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payload branch": {
+      "main": [
+        [
+          {
+            "node": "Branch Creation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get name default-branch": {
+      "main": [
+        [
+          {
+            "node": "Payload branch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Branch Creation": {
+      "main": [
+        [
+          {
+            "node": "Verifica branch su GitLab",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payload notifica failure": {
+      "main": [
+        [
+          {
+            "node": "Invio motivazioni fallimento creazione del branch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payload branch per Argo": {
+      "main": [
+        [
+          {
+            "node": "Branch creato con successo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status branch": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Branch creato con successo?": {
+      "main": [
+        [
+          {
+            "node": "Status branch",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rollback stato a New",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rollback stato a New": {
+      "main": [
+        [
+          {
+            "node": "Wait1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait1": {
+      "main": [
+        [
+          {
+            "node": "Commento fallimento branch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verifica branch su GitLab": {
+      "main": [
+        [
+          {
+            "node": "Payload branch per Argo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "a0bdc693-c58d-4184-9575-9f0c13769532",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
+  },
+  "id": "1awsl1FX1yaukoPn",
+  "tags": [
+    {
+      "createdAt": "2026-09-01T10:24:42.071Z",
+      "updatedAt": "2026-09-01T10:24:42.071Z",
+      "id": "PV8ddGIbLzv5NQDp",
+      "name": "tesi-aruba"
+    }
+  ]
+}

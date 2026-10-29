@@ -1,0 +1,369 @@
+{
+  "name": "Check-TEST-wp",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "check-test-wp",
+        "options": {}
+      },
+      "id": "d442de09-6bab-473d-8b49-9b40cd793746",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        540,
+        300
+      ],
+      "webhookId": "12e1feab-1c84-413d-84f7-0b7b5316610e"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawInput = $input.first().json;\nlet payload = {};\n\n// Risoluzione annidamento Argo\nconst bodyCandidate = rawInput.body?.body ?? rawInput.body ?? rawInput;\nif (typeof bodyCandidate === 'string') {\n  try {\n    payload = JSON.parse(bodyCandidate);\n  } catch (err) {\n    throw new Error('Errore durante il parsing del payload JSON: ' + err.message);\n  }\n} else if (bodyCandidate && typeof bodyCandidate === 'object') {\n  payload = bodyCandidate;\n} else {\n  payload = rawInput;\n}\n\nconst wp = payload.work_package || {};\nconst actor = payload.actor || {};\n\n// Estrazione ambienti di progetto\nlet projectEnvsRaw = wp._embedded?.project?._links?.customField11 || [];\nif (!Array.isArray(projectEnvsRaw)) {\n  projectEnvsRaw = projectEnvsRaw ? [projectEnvsRaw] : [];\n}\nconst projectEnvs = projectEnvsRaw\n  .map(env => (env.title || '').trim().toUpperCase())\n  .filter(Boolean);\n\n// Scenario 1: il progetto include INTEGRATION, il tag è già stato verificato in fase di sviluppo\nif (projectEnvs.includes('INTEGRATION')) {\n  return [];\n}\n\n// Il controllo si applica solo ai WP ancora nello stato iniziale \"New\"\nconst statusId = wp._embedded?.status?.id ?? null;\nconst statusName = (wp._embedded?.status?.name || '').trim().toLowerCase();\nif (statusId !== 1 && statusName !== 'new') {\n  return [];\n}\n\n// Scenario 2: progetto solo TEST (o TEST + PERFORMANCE), controllo formato + esistenza su Git\nconst rawTag = (wp.customField7 || '').trim();\nconst hasDeprecatedWpSuffix = /-wp\\d+/i.test(rawTag);\nconst isFormatValid = /^test-\\d+\\.\\d+\\.\\d+$/i.test(rawTag);\n\n// Estrazione semver pura (es. \"1.3.1\" da \"test-1.3.1\")\nconst semverMatch = rawTag.match(/(\\d+\\.\\d+\\.\\d+)/);\nconst semverVersion = semverMatch ? semverMatch[1] : '';\n\n// Risoluzione dinamica di GitLab da customField9\nconst rawRepoUrl = String(wp.customField9 || '').trim();\nconst gitMatch = rawRepoUrl.match(/^(https?:\\/\\/[^\\/]+)\\/(.+?)(\\.git)?$/i);\nconst apiBaseUrl = gitMatch ? `${gitMatch[1]}/api/v4` : 'https://gitlabdev.aruba.it/api/v4';\nconst projectPath = gitMatch ? gitMatch[2].replace(/\\/$/, '') : 'dev-ops/tesi';\nconst gitlabProjectId = encodeURIComponent(projectPath);\n\nconst workPackageId = wp.id;\nconst lockVersion = wp.lockVersion;\nconst subject = wp.subject || 'Senza oggetto';\nconst actorName = actor.name || 'Utente';\n\nlet formatErrorComment = '';\nif (!rawTag) {\n  formatErrorComment = `**Attenzione — Tag Immagine Richiesto**\\n- **Ambiente di Ingresso:** \\`TEST\\`\\n- **Tag Rilevato:** \\`NESSUNO\\`\\n- **Esito:** Il ticket rimane nello stato iniziale **New**.\\n- **Azione richiesta:** Inserire un tag Docker valido (\\`test-x.y.z\\`).`;\n} else if (hasDeprecatedWpSuffix) {\n  formatErrorComment = `**Attenzione — Formato Tag Non Conforme**\\n- **Tag Rilevato:** \\`${rawTag}\\`\\n- **Errore:** Il tag include il suffisso deprecato \\`-wpN\\`.\\n- **Esito:** Il ticket rimane nello stato iniziale **New**.\\n- **Azione richiesta:** Inserire la nomenclatura standard (\\`test-x.y.z\\`) senza l'ID del Work Package.`;\n} else if (!isFormatValid) {\n  formatErrorComment = `**Attenzione — Formato Tag Non Conforme**\\n- **Tag Rilevato:** \\`${rawTag}\\`\\n- **Errore:** Struttura SemVer non valida.\\n- **Esito:** Il ticket rimane nello stato iniziale **New**.\\n- **Azione richiesta:** Rispettare il formato \\`test-x.y.z\\` (es. \\`test-1.0.0\\`).`;\n}\n\nreturn [{\n  json: {\n    event_type: isFormatValid ? '' : 'wp_init_missing_tag',\n    comment: formatErrorComment,\n    work_package_id: workPackageId,\n    lock_version: lockVersion,\n    subject: subject,\n    actor_name: actorName,\n    docker_tag: rawTag,\n    semver_version: semverVersion,\n    is_format_valid: isFormatValid,\n    project_environments: projectEnvs,\n    api_base_url: apiBaseUrl,\n    gitlab_project_id: gitlabProjectId,\n    repo_path: projectPath\n  }\n}];"
+      },
+      "id": "f8bdb620-1a5b-410c-815f-79749cc6b7a2",
+      "name": "Parsing, check and validation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "0e914cbf-441e-4f93-989e-959d242a3f3f",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2040,
+        200
+      ],
+      "webhookId": "8ba8c8e2-451e-4377-89ec-99627dbe6711"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  {\n    \"eventType\": $json.event_type,\n    \"work_package_id\": $json.work_package_id,\n    \"lock_version\": $json.lock_version,\n    \"subject\": $json.subject,\n    \"docker_tag\": $json.docker_tag\n  }\n}}",
+        "options": {}
+      },
+      "id": "ade2c609-8358-433a-b6e3-8eccbb8c57b9",
+      "name": "Invio parametri per la PATCH",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1860,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "0d9c5085-8bf1-4043-b087-426025fe1575",
+              "leftValue": "={{ $json.is_tag_valid }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "03ad73ea-98f5-4c16-8e42-459307731a9b",
+      "name": "Tag valido?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1600,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  {\n    \"eventType\": \"wp_success\",\n    \"work_package_id\": $('Check Collisione Tag').first().json.work_package_id,\n    \"comment\": $('Check Collisione Tag').first().json.comment\n  }\n}}",
+        "options": {}
+      },
+      "id": "f1c1dc25-58c5-4bfa-bcd9-b26c3e38e0c2",
+      "name": "Success comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2220,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  {\n    \"eventType\": $json.event_type,\n    \"work_package_id\": $json.work_package_id,\n    \"subject\": $json.subject,\n    \"actor_name\": $json.actor_name,\n    \"docker_tag\": $json.docker_tag,\n    \"comment\": $json.comment\n  }\n}}",
+        "options": {}
+      },
+      "id": "9ce416b8-63df-4b73-a99a-df51056bb167",
+      "name": "Insuccess comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1960,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "ff8c511d-6b46-4a8c-94c8-2fdd74644ef5",
+              "leftValue": "={{ $json.is_format_valid }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "eade163e-53b4-4123-ab85-c1aa7e6317d6",
+      "name": "Formato valido?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        980,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.api_base_url }}/projects/{{ $json.gitlab_project_id }}/repository/tags",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "search",
+              "value": "={{ $json.semver_version }}"
+            },
+            {
+              "name": "per_page",
+              "value": "100"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "3a3f8e91-73e3-463c-8610-43d4c33ddc79",
+      "name": "Get Repo Tags",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1200,
+        200
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "8aboPibUGFKtLv3k",
+          "name": "GitLab Token"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const baseData = $('Parsing, check and validation').first().json;\nconst semver = baseData.semver_version;\nconst items = $input.all().map(i => i.json);\n\nlet isTagAvailable = false;\nlet eventType = 'wp_init_missing_tag';\nlet comment = '';\n\n// Errore di comunicazione con GitLab\nconst gitlabError = items.find(t => t && t.error);\nif (gitlabError) {\n  const msg = gitlabError.error?.message || 'errore sconosciuto';\n  comment = `**Attenzione — Verifica Tag su Git non riuscita**\\n- **Tag Rilevato:** \\`${baseData.docker_tag}\\`\\n- **Errore:** Impossibile interrogare il repository GitLab (${msg}).\\n- **Esito:** Il ticket rimane nello stato iniziale **New**.\\n- **Azione richiesta:** Verificare URL del repository e permessi del token, poi aggiornare il Work Package per rieseguire il controllo.`;\n  return [{ json: { ...baseData, is_tag_valid: false, event_type: eventType, comment } }];\n}\n\nconst tagNames = items.filter(t => t && t.name).map(t => String(t.name).trim().toLowerCase());\nconst gitlabProdExists = tagNames.includes(`prod-${semver}`);\nconst gitlabTestExists = tagNames.includes(`test-${semver}`);\n\nif (gitlabProdExists) {\n  comment = `**Attenzione — Conflitto Tag Immagine (Versione già Rilasciata)**\\n- **Tag Rilevato:** \\`${baseData.docker_tag}\\`\\n- **Errore:** Sul repository Git è già presente il tag \\`prod-${semver}\\`.\\n- **Esito:** Il ticket rimane nello stato iniziale **New**.\\n- **Azione richiesta:** La versione ${semver} è già in Produzione. Incrementare la versione SemVer.`;\n} else if (!gitlabTestExists) {\n  comment = `**Attenzione — Tag Non Presente nel Repository**\\n- **Tag Rilevato:** \\`${baseData.docker_tag}\\`\\n- **Errore:** Il tag \\`test-${semver}\\` non esiste nel repository \\`${baseData.repo_path}\\`.\\n- **Esito:** Il ticket rimane nello stato iniziale **New**.\\n- **Azione richiesta:** Creare il tag su GitLab oppure correggere il tag inserito nel Work Package.`;\n} else {\n  isTagAvailable = true;\n  eventType = 'wp_init_promote_to_test';\n  comment = `**Auto-Promozione a Ready to test**\\n- **Ambiente di Ingresso:** \\`TEST\\`\\n- **Tag Verificato:** \\`${baseData.docker_tag}\\`\\n- **Esito:** Tag conforme agli standard e presente nel repository Git. Stato avanzato automaticamente a \\`Ready to test\\`.`;\n}\n\nreturn [{ json: { ...baseData, is_tag_valid: isTagAvailable, event_type: eventType, comment } }];"
+      },
+      "id": "86c7fef0-eb9d-47e7-8005-83f9862022ca",
+      "name": "Check Collisione Tag",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1420,
+        200
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parsing, check and validation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsing, check and validation": {
+      "main": [
+        [
+          {
+            "node": "Formato valido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Success comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invio parametri per la PATCH": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag valido?": {
+      "main": [
+        [
+          {
+            "node": "Invio parametri per la PATCH",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insuccess comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formato valido?": {
+      "main": [
+        [
+          {
+            "node": "Get Repo Tags",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insuccess comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Repo Tags": {
+      "main": [
+        [
+          {
+            "node": "Check Collisione Tag",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Collisione Tag": {
+      "main": [
+        [
+          {
+            "node": "Tag valido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "2acce7ea-dd2e-42b4-8df4-62342519e09d",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
+  },
+  "id": "cs6b3o73iDLacSXf",
+  "tags": []
+}

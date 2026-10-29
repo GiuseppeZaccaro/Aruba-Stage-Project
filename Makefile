@@ -200,4 +200,4 @@ status: ## Verifica lo stato di nodi e pod nel cluster
 	@echo "=== NODI KUBERNETES ==="
 	kubectl get nodes -o wide
 	@echo "\n=== PODS OPENPROJECT ==="
-	kubectl get pods -n $(NS_OPENPROJECT) 2>/dev/null || echo "Namespace '$(NS_OPENPROJECT)' non ancora esistente."
+	kubectl get pods -n $(NS_OPENPROJECT) 2>/dev/null || echo "Namespace '$(NS_OPENPROJECT)' non ancora esistente.

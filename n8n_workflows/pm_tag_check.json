@@ -1,0 +1,524 @@
+{
+  "name": "pm-tag-check",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "check-pm-wp",
+        "options": {}
+      },
+      "id": "917f42a0-101b-4aac-b583-ccd8576aea3d",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        440,
+        300
+      ],
+      "webhookId": "cc44836e-8669-4afc-bff1-ebea0d80d700"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawInput = $input.first().json;\nlet payload = {};\n\n// risoluzione dell'annidamento ricevuto da Argo\nconst bodyCandidate = rawInput.body?.body ?? rawInput.body ?? rawInput;\n\nif (typeof bodyCandidate === 'string') {\n  try {\n    payload = JSON.parse(bodyCandidate);\n  } catch (err) {\n    throw new Error('Errore durante il parsing del payload JSON: ' + err.message);\n  }\n} else if (bodyCandidate && typeof bodyCandidate === 'object') {\n  payload = bodyCandidate;\n} else {\n  payload = rawInput;\n}\n\nconst wp = payload.work_package || {};\nconst actor = payload.actor || {};\n\n// ambienti di progetto\nlet projectEnvsRaw = wp._embedded?.project?._links?.customField11 || [];\nif (!Array.isArray(projectEnvsRaw)) {\n  projectEnvsRaw = projectEnvsRaw ? [projectEnvsRaw] : [];\n}\nconst projectEnvs = projectEnvsRaw\n  .map(env => (env.title || '').trim().toUpperCase())\n  .filter(Boolean);\n\n// ambienti ammessi: solo DEMO, solo PRODUZIONE, o entrambi\n// se il progetto ha TEST/INTEGRATION il tag è già stato verificato a monte\nconst ALLOWED_ENVS = ['DEMO', 'PRODUZIONE'];\nconst hasOtherEnv = projectEnvs.some(env => !ALLOWED_ENVS.includes(env));\nconst isDemoProdProject = projectEnvs.length > 0 && !hasOtherEnv;\n\nif (!isDemoProdProject) {\n  return [];\n}\n\n// il controllo si applica solo ai WP ancora in \"New\"\nconst statusId = wp._embedded?.status?.id ?? null;\nconst statusName = (wp._embedded?.status?.name || '').trim().toLowerCase();\nif (statusId !== 1 && statusName !== 'new') {\n  return [];\n}\n\n// ambiente target dichiarato sul WP\nconst targetEnvironment = (wp._links?.customField1?.title || '').trim().toUpperCase();\n\n// verifica formato del tag\nconst rawTag = (wp.customField7 || '').trim();\nconst isFormatValid = /^prod-\\d+\\.\\d+\\.\\d+$/i.test(rawTag);\n\n// semver puro (es. \"1.3.1\" da \"prod-1.3.1\")\nconst semverMatch = rawTag.match(/(\\d+\\.\\d+\\.\\d+)/);\nconst semverVersion = semverMatch ? semverMatch[1] : '';\n\n// risoluzione dinamica di GitLab da customField9\nconst rawRepoUrl = String(wp.customField9 || '').trim();\nconst gitMatch = rawRepoUrl.match(/^(https?:\\/\\/[^\\/]+)\\/(.+?)(\\.git)?$/i);\nconst apiBaseUrl = gitMatch ? `${gitMatch[1]}/api/v4` : 'https://gitlabdev.aruba.it/api/v4';\nconst projectPath = gitMatch\n  ? gitMatch[2].replace(/\\/-\\/.*$/, '').replace(/\\/$/, '')\n  : 'dev-ops/tesi';\nconst gitlabProjectId = encodeURIComponent(projectPath);\n\nconst workPackageId = wp.id;\nconst lockVersion = wp.lockVersion;\nconst subject = wp.subject || 'Senza oggetto';\nconst actorName = actor.name || 'Utente';\n\nlet formatErrorComment = '';\nif (!isFormatValid) {\n  formatErrorComment = `**Attenzione — Tag Immagine Richiesto**\\n- **Ambiente Target:** \\`${targetEnvironment}\\`\\n- **Tag Rilevato:** \\`${rawTag || 'NESSUNO'}\\`\\n- **Esito:** Il ticket rimane nello stato iniziale **New**.\\n- **Azione richiesta:** Inserire un tag Docker valido (\\`prod-x.y.z\\`) per consentire l'avanzamento a QA Completed.`;\n}\n\nreturn [{\n  json: {\n    event_type: isFormatValid ? '' : 'missing_tag_pm',\n    comment: formatErrorComment,\n    work_package_id: workPackageId,\n    lock_version: lockVersion,\n    subject: subject,\n    actor_name: actorName,\n    docker_tag: rawTag,\n    semver_version: semverVersion,\n    is_format_valid: isFormatValid,\n    project_id: wp._embedded?.project?.id ?? null,\n    project_environments: projectEnvs,\n    target_environment: targetEnvironment,\n    api_base_url: apiBaseUrl,\n    gitlab_project_id: gitlabProjectId,\n    repo_path: projectPath\n  }\n}];"
+      },
+      "id": "b375e3c5-ff41-4bfd-b8cf-8e437b47b33d",
+      "name": "Parsing, check and validation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "faa60824-b713-4385-a70d-5e5f9f7ab29a",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2640,
+        80
+      ],
+      "webhookId": "d9f591ff-54d4-43d2-ab0b-35ee33410a1c"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  {\n    \"eventType\": $json.event_type,\n    \"work_package_id\": $json.work_package_id,\n    \"lock_version\": $json.lock_version,\n    \"subject\": $json.subject,\n    \"docker_tag\": $json.docker_tag,\n\"target_environment\": $json.target_environment\n  }\n}}",
+        "options": {}
+      },
+      "id": "daaadf36-7e73-472b-9628-f4aee3606d2e",
+      "name": "Invio parametri per la PATCH",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2460,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "0d9c5085-8bf1-4043-b087-426025fe1575",
+              "leftValue": "={{ $json.is_tag_valid }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1a0cf9e3-5275-4f6e-9211-113ef84fe7cf",
+      "name": "Tag valido?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1580,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  {\n    \"eventType\": \"wp_prod_success\",\n    \"work_package_id\": $('Valutazione Unicità Produzione').first().json.work_package_id,\n    \"comment\": $('Valutazione Unicità Produzione').first().json.comment\n  }\n}}",
+        "options": {}
+      },
+      "id": "bca55f70-1ce6-4ea3-8986-ffd80723c7bd",
+      "name": "Success comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2820,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  {\n    \"eventType\": $json.event_type,\n    \"work_package_id\": $json.work_package_id,\n    \"subject\": $json.subject,\n    \"actor_name\": $json.actor_name,\n    \"docker_tag\": $json.docker_tag,\n    \"comment\": $json.comment,\n    \"target_environment\": $json.target_environment\n  }\n}}",
+        "options": {}
+      },
+      "id": "fe412a18-048a-4a60-91e0-04d5346e9a8f",
+      "name": "Insuccess comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1900,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://openproject.openproject.svc.cluster.local:8080/api/v3/projects/{{ $json.project_id }}/work_packages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filters",
+              "value": "=[{\"customField7\":{\"operator\":\"=\",\"values\":[\"{{ $json.docker_tag }}\"]}}]"
+            },
+            {
+              "name": "pageSize",
+              "value": "10"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Host",
+              "value": "openproject.localtest.me:8000"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ca35d77c-f5a3-4cc9-bb60-9074459f6c18",
+      "name": "Verifica duplicati in OpenProject",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1800,
+        200
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "ba43c63c-114c-415f-a689-63d69d81717a",
+              "leftValue": "={{ $json.is_tag_valid }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3e56d246-7bb9-4f8c-8a71-9d7fe494458a",
+      "name": "Tag unico?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const baseData = $('Parsing, check and validation').first().json;\nconst currentWpId = String(baseData.work_package_id);\nconst targetEnv = baseData.target_environment;\nconst currentTag = String(baseData.docker_tag || '').trim().toLowerCase();\n\nlet isTagValid = true;\nlet eventType = 'wp_pm_promote';\nlet comment = `**Auto-Promozione a QA Completed**\\n- **Ambiente Target:** \\`${targetEnv}\\`\\n- **Tag Verificato:** \\`${baseData.docker_tag}\\`\\n- **Esito:** Tag conforme agli standard CI/CD (\\`prod-x.y.z\\`) e presente nel repository Git. Stato avanzato automaticamente a \\`QA Completed\\`.`;\n\n// Se il ticket targetta la DEMO, non applichiamo vincoli di unicità (è ammesso usare un tag già in prod)\nif (targetEnv === 'DEMO') {\n  return [{\n    json: {\n      ...baseData,\n      is_tag_valid: true,\n      event_type: eventType,\n      comment: comment\n    }\n  }];\n}\n\n// Se il ticket targetta direttamente PRODUZIONE, controlliamo i duplicati nel progetto\nif (targetEnv === 'PRODUZIONE') {\n  let rawResponse = $input.first().json.data || $input.first().json;\n  let opPayload = {};\n  if (typeof rawResponse === 'string') {\n    try { opPayload = JSON.parse(rawResponse); } catch (e) { opPayload = {}; }\n  } else {\n    opPayload = rawResponse || {};\n  }\n  const elements = opPayload._embedded?.elements || [];\n\n  // Cerchiamo un altro ticket con lo stesso tag che coinvolge già la PRODUZIONE\n  const duplicateInProd = elements.find(wp => {\n    if (String(wp.id) === currentWpId) return false;\n\n    const wpTag = String(wp.customField7 || '').trim().toLowerCase();\n    if (wpTag !== currentTag) return false;\n\n    const env = String(wp._links?.customField1?.title || '').trim().toUpperCase();\n    const statusName = String(wp._embedded?.status?.name || wp.status?.name || '').trim().toLowerCase();\n\n    // È duplicato solo se ha target PRODUZIONE o si trova già negli stati di prod\n    const isTargetProd = env === 'PRODUZIONE';\n    const isProdStatus = statusName.includes('prod');\n\n    return isTargetProd || isProdStatus;\n  });\n\n  if (duplicateInProd) {\n    isTagValid = false;\n    eventType = 'missing_tag_pm';\n    comment = `**Attenzione — Conflitto Tag Immagine (Ticket Duplicato in Produzione)**\\n- **Ambiente Target:** \\`PRODUZIONE\\`\\n- **Tag Rilevato:** \\`${baseData.docker_tag}\\`\\n- **Errore:** Questo tag è già associato in Produzione al Work Package **#${duplicateInProd.id}** (\"${duplicateInProd.subject || 'Senza titolo'}\").\\n- **Esito:** Il ticket rimane nello stato iniziale **New**.\\n- **Azione richiesta:** Non sono ammessi ticket duplicati in Produzione per la stessa immagine. Verificare il ticket preesistente o incrementare la versione SemVer.`;\n  }\n}\n\nreturn [{\n  json: {\n    ...baseData,\n    is_tag_valid: isTagValid,\n    event_type: eventType,\n    comment: comment\n  }\n}];"
+      },
+      "id": "3f41e330-017d-4661-9ea1-1d37ad7e6bce",
+      "name": "Valutazione Unicità Produzione",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2020,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "38e71775-824d-4470-94ea-d8490a57a023",
+              "leftValue": "={{ $json.is_format_valid }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "65f88f75-7bf9-4a0f-8b7b-a5330c8d1524",
+      "name": "Formato valido?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const baseData = $('Parsing, check and validation').first().json;\nconst semver = baseData.semver_version;\nconst items = $input.all().map(i => i.json);\n\n// errore di comunicazione con GitLab (con On Error → Continue, \"error\" è una stringa)\nconst gitlabError = items.find(t => t && t.error);\nif (gitlabError) {\n  const msg = (typeof gitlabError.error === 'string'\n    ? gitlabError.error\n    : (gitlabError.error?.message || 'errore sconosciuto')).slice(0, 200);\n  return [{\n    json: {\n      ...baseData,\n      is_tag_valid: false,\n      event_type: 'missing_tag_pm',\n      comment: `**Attenzione — Verifica Tag su Git non riuscita**\\n- **Ambiente Target:** \\`${baseData.target_environment}\\`\\n- **Tag Rilevato:** \\`${baseData.docker_tag}\\`\\n- **Errore:** Impossibile interrogare il repository GitLab (${msg}).\\n- **Esito:** Il ticket rimane nello stato iniziale **New**.\\n- **Azione richiesta:** Verificare URL del repository e permessi del token, poi aggiornare il Work Package per rieseguire il controllo.`\n    }\n  }];\n}\n\nconst tagNames = items\n  .filter(t => t && t.name)\n  .map(t => String(t.name).trim().toLowerCase());\nconst prodExists = tagNames.includes(`prod-${semver}`);\n\nif (!prodExists) {\n  return [{\n    json: {\n      ...baseData,\n      is_tag_valid: false,\n      event_type: 'missing_tag_pm',\n      comment: `**Attenzione — Tag Non Presente nel Repository**\\n- **Ambiente Target:** \\`${baseData.target_environment}\\`\\n- **Tag Rilevato:** \\`${baseData.docker_tag}\\`\\n- **Errore:** Il tag \\`prod-${semver}\\` non esiste nel repository \\`${baseData.repo_path}\\`.\\n- **Esito:** Il ticket rimane nello stato iniziale **New**.\\n- **Azione richiesta:** Creare il tag su GitLab oppure correggere il tag inserito nel Work Package.`\n    }\n  }];\n}\n\nreturn [{\n  json: {\n    ...baseData,\n    is_tag_valid: true,\n    event_type: 'wp_pm_promote',\n    comment: `**Auto-Promozione a QA Completed**\\n- **Ambiente Target:** \\`${baseData.target_environment}\\`\\n- **Tag Verificato:** \\`${baseData.docker_tag}\\`\\n- **Esito:** Tag conforme agli standard CI/CD e presente nel repository Git. Stato avanzato automaticamente a \\`QA Completed\\`.`\n  }\n}];"
+      },
+      "id": "563b7860-8d65-4b81-b000-139dc164bcf6",
+      "name": "Check Esistenza Tag Prod",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.api_base_url }}/projects/{{ $json.gitlab_project_id }}/repository/tags",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "per_page",
+              "value": "100"
+            },
+            {
+              "name": "search",
+              "value": "={{ $json.semver_version }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "910de552-6051-426e-a132-ba820752c482",
+      "name": "Get Repo Tags",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1100,
+        200
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "8aboPibUGFKtLv3k",
+          "name": "GitLab Token"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "pinData": {
+    "Webhook": [
+      {
+        "json": {
+          "headers": {
+            "host": "my-n8n.n8n.svc.cluster.local",
+            "user-agent": "Go-http-client/1.1",
+            "content-length": "12062",
+            "content-type": "application/json",
+            "accept-encoding": "gzip"
+          },
+          "params": {},
+          "query": {},
+          "body": {
+            "body": "{\"action\":\"work_package:updated\",\"work_package\":{\"derivedStartDate\":null,\"derivedDueDate\":null,\"spentTime\":\"PT0S\",\"hasProjectAttributes\":false,\"laborCosts\":\"0.00 €\",\"_embedded\":{\"attachments\":{\"_type\":\"Collection\",\"total\":0,\"count\":0,\"_embedded\":{\"elements\":[]},\"_links\":{\"self\":{\"href\":\"/api/v3/work_packages/127/attachments\"}}},\"relations\":{\"_type\":\"Collection\",\"total\":0,\"count\":0,\"_embedded\":{\"elements\":[]},\"_links\":{\"self\":{\"href\":\"/api/v3/work_packages/127/relations\"}}},\"type\":{\"_type\":\"Type\",\"id\":9,\"name\":\"Rilascio\",\"color\":\"#FFFF00\",\"position\":8,\"isDefault\":false,\"isMilestone\":false,\"createdAt\":\"2026-08-18T08:45:49.329Z\",\"updatedAt\":\"2026-09-14T15:12:16.938Z\",\"_links\":{\"self\":{\"href\":\"/api/v3/types/9\",\"title\":\"Rilascio\"}}},\"priority\":{\"_type\":\"Priority\",\"id\":8,\"name\":\"Normal\",\"position\":2,\"color\":\"#74C0FC\",\"isDefault\":true,\"isActive\":true,\"_links\":{\"self\":{\"href\":\"/api/v3/priorities/8\",\"title\":\"Normal\"}}},\"project\":{\"favorited\":false,\"_type\":\"Project\",\"id\":10,\"identifier\":\"test\",\"name\":\"TEST\",\"active\":true,\"public\":false,\"description\":{\"format\":\"markdown\",\"raw\":\"\",\"html\":\"\"},\"createdAt\":\"2026-09-15T10:48:39.241Z\",\"updatedAt\":\"2026-09-15T10:48:39.241Z\",\"statusExplanation\":{\"format\":\"markdown\",\"raw\":\"\",\"html\":\"\"},\"_links\":{\"self\":{\"href\":\"/api/v3/projects/10\",\"title\":\"TEST\"},\"createWorkPackage\":{\"href\":\"/api/v3/workspaces/10/work_packages/form\",\"method\":\"post\"},\"createWorkPackageImmediately\":{\"href\":\"/api/v3/workspaces/10/work_packages\",\"method\":\"post\"},\"workPackages\":{\"href\":\"/api/v3/workspaces/10/work_packages\"},\"storages\":[],\"categories\":{\"href\":\"/api/v3/workspaces/10/categories\"},\"versions\":{\"href\":\"/api/v3/workspaces/10/versions\"},\"memberships\":{\"href\":\"/api/v3/memberships?filters=%5B%7B%22project%22%3A%7B%22operator%22%3A%22%3D%22%2C%22values%22%3A%5B%2210%22%5D%7D%7D%5D\"},\"types\":{\"href\":\"/api/v3/workspaces/10/types\"},\"update\":{\"href\":\"/api/v3/projects/10/form\",\"method\":\"post\"},\"updateImmediately\":{\"href\":\"/api/v3/projects/10\",\"method\":\"patch\"},\"delete\":{\"href\":\"/api/v3/projects/10\",\"method\":\"delete\"},\"schema\":{\"href\":\"/api/v3/workspaces/schema\"},\"status\":{\"href\":null},\"customField11\":[{\"title\":\"TEST\",\"href\":\"/api/v3/custom_options/15\"}],\"ancestors\":[],\"projectStorages\":{\"href\":\"/api/v3/project_storages?filters=%5B%7B%22projectId%22%3A%7B%22operator%22%3A%22%3D%22%2C%22values%22%3A%5B%2210%22%5D%7D%7D%5D\"},\"parent\":{\"href\":null}}},\"status\":{\"_type\":\"Status\",\"id\":1,\"name\":\"New\",\"isClosed\":false,\"color\":\"#1098AD\",\"isDefault\":true,\"isReadonly\":false,\"excludedFromTotals\":false,\"defaultDoneRatio\":0,\"position\":1,\"_links\":{\"self\":{\"href\":\"/api/v3/statuses/1\",\"title\":\"New\"}}},\"author\":{\"_type\":\"User\",\"id\":4,\"name\":\"OpenProject Admin\",\"createdAt\":\"2026-08-17T09:30:54.475Z\",\"updatedAt\":\"2026-09-16T07:30:57.027Z\",\"login\":\"admin\",\"admin\":true,\"firstName\":\"OpenProject\",\"lastName\":\"Admin\",\"email\":\"admin@example.net\",\"avatar\":\"http://gravatar.com/avatar/cb4f282fed12016bd18a879c1f27ff97?default=404\\u0026secure=false\",\"status\":\"active\",\"identityUrl\":null,\"language\":\"it\",\"_links\":{\"self\":{\"href\":\"/api/v3/users/4\",\"title\":\"OpenProject Admin\"},\"memberships\":{\"href\":\"/api/v3/memberships?filters=%5B%7B%22principal%22%3A%7B%22operator%22%3A%22%3D%22%2C%22values%22%3A%5B%224%22%5D%7D%7D%5D\",\"title\":\"Memberships\"},\"showUser\":{\"href\":\"/users/4\",\"type\":\"text/html\"},\"updateImmediately\":{\"href\":\"/api/v3/users/4\",\"title\":\"Update admin\",\"method\":\"patch\"},\"lock\":{\"href\":\"/api/v3/users/4/lock\",\"title\":\"Set lock on admin\",\"method\":\"post\"}}},\"assignee\":{\"_type\":\"User\",\"id\":6,\"name\":\"Giovanni  Bianchi\",\"createdAt\":\"2026-08-17T10:14:49.830Z\",\"updatedAt\":\"2026-09-16T08:10:01.764Z\",\"login\":\"QA1\",\"admin\":false,\"firstName\":\"Giovanni \",\"lastName\":\"Bianchi\",\"email\":\"qa1@example.com\",\"avatar\":\"http://gravatar.com/avatar/0a95dd10e4f205014ec5cc8d04552bee?default=404\\u0026secure=false\",\"status\":\"active\",\"identityUrl\":null,\"language\":\"it\",\"_links\":{\"self\":{\"href\":\"/api/v3/users/6\",\"title\":\"Giovanni  Bianchi\"},\"memberships\":{\"href\":\"/api/v3/memberships?filters=%5B%7B%22principal%22%3A%7B%22operator%22%3A%22%3D%22%2C%22values%22%3A%5B%226%22%5D%7D%7D%5D\",\"title\":\"Memberships\"},\"showUser\":{\"href\":\"/users/6\",\"type\":\"text/html\"},\"updateImmediately\":{\"href\":\"/api/v3/users/6\",\"title\":\"Update QA1\",\"method\":\"patch\"},\"lock\":{\"href\":\"/api/v3/users/6/lock\",\"title\":\"Set lock on QA1\",\"method\":\"post\"}}},\"targetVersions\":[],\"customActions\":[]},\"_type\":\"WorkPackage\",\"id\":127,\"displayId\":\"127\",\"lockVersion\":1,\"subject\":\"Test-6\",\"description\":{\"format\":\"markdown\",\"raw\":\"Rappresenta un\\u0026#x27;unità di rilascio o deployment all\\u0026#x27;interno del flusso applicativo. Traccia il ciclo di vita del codice dallo sviluppo, al collaudo (Test/QA/Performance), fino alla promozione negli ambienti di Demo e Produzione. Ogni transizione di stato di questo pacchetto funge da trigger per l\\u0026#x27;architettura event-driven verso Kubernetes e la pipeline CI/CD\",\"html\":\"\\u003cp class=\\\"op-uc-p\\\"\\u003eRappresenta un'unità di rilascio o deployment all'interno del flusso applicativo. Traccia il ciclo di vita del codice dallo sviluppo, al collaudo (Test/QA/Performance), fino alla promozione negli ambienti di Demo e Produzione. Ogni transizione di stato di questo pacchetto funge da trigger per l'architettura event-driven verso Kubernetes e la pipeline CI/CD\\u003c/p\\u003e\"},\"scheduleManually\":true,\"startDate\":null,\"dueDate\":null,\"estimatedTime\":null,\"derivedEstimatedTime\":null,\"derivedRemainingTime\":null,\"duration\":null,\"ignoreNonWorkingDays\":false,\"percentageDone\":null,\"derivedPercentageDone\":null,\"createdAt\":\"2026-09-15T14:37:12.008Z\",\"updatedAt\":\"2026-09-16T08:10:22.557Z\",\"position\":6,\"storyPoints\":null,\"customField7\":\"test-1.1.0\",\"customField9\":\"https://gitlabdev.aruba.it/dev-ops/tesi\",\"customField13\":false,\"_links\":{\"attachments\":{\"href\":\"/api/v3/work_packages/127/attachments\"},\"addAttachment\":{\"href\":\"/api/v3/work_packages/127/attachments\",\"method\":\"post\"},\"update\":{\"href\":\"/api/v3/work_packages/127/form\",\"method\":\"post\"},\"schema\":{\"href\":\"/api/v3/work_packages/schemas/10-9\"},\"updateImmediately\":{\"href\":\"/api/v3/work_packages/127\",\"method\":\"patch\"},\"delete\":{\"href\":\"/api/v3/work_packages/127\",\"method\":\"delete\"},\"logTime\":{\"href\":\"/api/v3/time_entries\",\"title\":\"Log time on work package 'Test-6'\"},\"move\":{\"href\":\"/work_packages/127/move/new\",\"type\":\"text/html\",\"title\":\"Move work package 'Test-6'\"},\"copy\":{\"href\":\"/work_packages/127/copy\",\"type\":\"text/html\",\"title\":\"Copy work package 'Test-6'\"},\"pdf\":{\"href\":\"/work_packages/127.pdf\",\"type\":\"application/pdf\",\"title\":\"Export as PDF\"},\"generate_pdf\":{\"href\":\"/work_packages/127/generate_pdf_dialog\",\"type\":\"text/vnd.turbo-stream.html\",\"title\":\"Generate PDF\"},\"atom\":{\"href\":\"/work_packages/127.atom\",\"type\":\"application/rss+xml\",\"title\":\"Atom feed\"},\"availableRelationCandidates\":{\"href\":\"/api/v3/work_packages/127/available_relation_candidates\",\"title\":\"Potential work packages to relate to\"},\"customFields\":{\"href\":\"/projects/test/settings/custom_fields\",\"type\":\"text/html\",\"title\":\"Custom fields\"},\"configureForm\":{\"href\":\"/types/9/form_configuration/edit\",\"type\":\"text/html\",\"title\":\"Configure form\"},\"activities\":{\"href\":\"/api/v3/work_packages/127/activities\"},\"availableWatchers\":{\"href\":\"/api/v3/work_packages/127/available_watchers\"},\"relations\":{\"href\":\"/api/v3/work_packages/127/relations\"},\"watchers\":{\"href\":\"/api/v3/work_packages/127/watchers\"},\"addWatcher\":{\"href\":\"/api/v3/work_packages/127/watchers\",\"method\":\"post\",\"payload\":{\"user\":{\"href\":\"/api/v3/users/{user_id}\"}},\"templated\":true},\"removeWatcher\":{\"href\":\"/api/v3/work_packages/127/watchers/{user_id}\",\"method\":\"delete\",\"templated\":true},\"addRelation\":{\"href\":\"/api/v3/work_packages/127/relations\",\"method\":\"post\",\"title\":\"Add relation\"},\"addChild\":{\"href\":\"/api/v3/workspaces/test/work_packages\",\"method\":\"post\",\"title\":\"Add child of Test-6\"},\"changeParent\":{\"href\":\"/api/v3/work_packages/127\",\"method\":\"patch\",\"title\":\"Change parent of Test-6\"},\"addComment\":{\"href\":\"/api/v3/work_packages/127/activities\",\"method\":\"post\",\"title\":\"Add comment\"},\"previewMarkup\":{\"href\":\"/api/v3/render/markdown?context=/api/v3/work_packages/127\",\"method\":\"post\"},\"timeEntries\":{\"href\":\"/api/v3/time_entries?filters=%5B%7B%22entity_type%22%3A%7B%22operator%22%3A%22%3D%22%2C%22values%22%3A%5B%22WorkPackage%22%5D%7D%7D%2C%7B%22entity_id%22%3A%7B%22operator%22%3A%22%3D%22%2C%22values%22%3A%5B%22127%22%5D%7D%7D%5D\",\"title\":\"Time entries\"},\"category\":{\"href\":null},\"type\":{\"href\":\"/api/v3/types/9\",\"title\":\"Rilascio\"},\"priority\":{\"href\":\"/api/v3/priorities/8\",\"title\":\"Normal\"},\"projectPhaseDefinition\":{\"href\":null},\"status\":{\"href\":\"/api/v3/statuses/1\",\"title\":\"New\"},\"author\":{\"href\":\"/api/v3/users/4\",\"title\":\"OpenProject Admin\"},\"responsible\":{\"href\":null},\"assignee\":{\"href\":\"/api/v3/users/6\",\"title\":\"Giovanni  Bianchi\"},\"version\":{\"href\":null},\"targetVersions\":[],\"showCosts\":{\"href\":\"/projects/10/cost_reports?fields%5B%5D=WorkPackageId\\u0026operators%5BWorkPackageId%5D=%3D\\u0026set_filter=1\\u0026values%5BWorkPackageId%5D=127\",\"type\":\"text/html\",\"title\":\"Show cost entries\"},\"sprint\":{\"href\":null},\"backlogBucket\":{\"href\":null},\"github_pull_requests\":{\"href\":\"/api/v3/work_packages/127/github_pull_requests\",\"title\":\"GitHub pull requests\"},\"gitlab_merge_requests\":{\"href\":\"/api/v3/work_packages/127/gitlab_merge_requests\",\"title\":\"Gitlab merge requests\"},\"gitlab_issues\":{\"href\":\"/api/v3/work_packages/127/gitlab_issues\",\"title\":\"Gitlab Issues\"},\"meetings\":{\"href\":\"/work_packages/127/tabs/meetings\",\"title\":\"meetings\"},\"fileLinks\":{\"href\":\"/api/v3/work_packages/127/file_links\"},\"addFileLink\":{\"href\":\"/api/v3/work_packages/127/file_links\",\"method\":\"post\"},\"customField1\":{\"title\":\"TEST\",\"href\":\"/api/v3/custom_options/1\"},\"customField3\":{\"href\":null,\"title\":null},\"self\":{\"href\":\"/api/v3/work_packages/127\",\"title\":\"Test-6\"},\"ancestors\":[],\"project\":{\"href\":\"/api/v3/projects/10\",\"title\":\"TEST\"},\"parent\":{\"href\":null},\"customActions\":[]}},\"actor\":{\"_type\":\"User\",\"id\":6,\"name\":\"Giovanni  Bianchi\",\"createdAt\":\"2026-08-17T10:14:49.830Z\",\"updatedAt\":\"2026-09-16T08:10:01.764Z\",\"login\":\"QA1\",\"admin\":false,\"firstName\":\"Giovanni \",\"lastName\":\"Bianchi\",\"email\":\"qa1@example.com\",\"avatar\":\"http://gravatar.com/avatar/0a95dd10e4f205014ec5cc8d04552bee?default=404\\u0026secure=false\",\"status\":\"active\",\"identityUrl\":null,\"language\":\"it\",\"_links\":{\"self\":{\"href\":\"/api/v3/users/6\",\"title\":\"Giovanni  Bianchi\"},\"memberships\":{\"href\":\"/api/v3/memberships?filters=%5B%7B%22principal%22%3A%7B%22operator%22%3A%22%3D%22%2C%22values%22%3A%5B%226%22%5D%7D%7D%5D\",\"title\":\"Memberships\"},\"showUser\":{\"href\":\"/users/6\",\"type\":\"text/html\"},\"updateImmediately\":{\"href\":\"/api/v3/users/6\",\"title\":\"Update QA1\",\"method\":\"patch\"},\"lock\":{\"href\":\"/api/v3/users/6/lock\",\"title\":\"Set lock on QA1\",\"method\":\"post\"}}}}"
+          }
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Parsing, check and validation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsing, check and validation": {
+      "main": [
+        [
+          {
+            "node": "Formato valido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Success comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Invio parametri per la PATCH": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag valido?": {
+      "main": [
+        [
+          {
+            "node": "Verifica duplicati in OpenProject",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insuccess comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verifica duplicati in OpenProject": {
+      "main": [
+        [
+          {
+            "node": "Valutazione Unicità Produzione",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag unico?": {
+      "main": [
+        [
+          {
+            "node": "Invio parametri per la PATCH",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insuccess comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valutazione Unicità Produzione": {
+      "main": [
+        [
+          {
+            "node": "Tag unico?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formato valido?": {
+      "main": [
+        [
+          {
+            "node": "Get Repo Tags",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insuccess comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Esistenza Tag Prod": {
+      "main": [
+        [
+          {
+            "node": "Tag valido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Repo Tags": {
+      "main": [
+        [
+          {
+            "node": "Check Esistenza Tag Prod",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "6f8a761b-ba0f-4a13-9265-51c9fc5bed6c",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
+  },
+  "id": "A1HyiJhrVfYgjDcB",
+  "tags": []
+}

@@ -1,0 +1,530 @@
+{
+  "name": "retag-image-testToProd",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "qaCompletedToRetag",
+        "options": {}
+      },
+      "id": "8b415343-1889-419e-a27a-a90ef153b17e",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        640,
+        220
+      ],
+      "webhookId": "af60b0b1-08b1-4a56-9bd9-39c03a1add99"
+    },
+    {
+      "parameters": {},
+      "id": "9c7d7aab-24d0-40a1-9c49-56b2d37d586a",
+      "name": "No Operation, do nothing",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/{{ $json.body.work_package_id }}/activities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Host",
+              "value": "openproject.localtest.me:8000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "bda35bf0-9d9e-4e5b-a515-ec70bc4008ae",
+      "name": "Get activities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        820,
+        220
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "2660d227-076e-4d2a-b471-2d3988067b61",
+              "leftValue": "={{ $json.should_retag }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "769fa34e-95cc-4e07-8b63-a593a547ce3e",
+      "name": "Tranisition correct?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1260,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const webhook = $('Webhook').first()?.json?.body || {};\n\nlet raw = $input.first()?.json?.data;\nif (typeof raw === 'string') raw = JSON.parse(raw);\n\nconst elements = raw?._embedded?.elements || [];\nconst latest = elements.sort((a, b) => Number(b.id) - Number(a.id))[0];\n\nconst wpTitle = latest?._links?.workPackage?.title || \"\";\nconst wpId = webhook.work_package_id || \"\";\n\n// Tag di partenza (spostato in alto: serve anche per il riferimento Git)\nconst currentTag = String(webhook.current_image_tag || \"\").trim();\n\n// Risoluzione del riferimento Git:\n// il tag di test esiste sul repo anche se è stato prodotto da un WP di un altro progetto,\n// quindi è il ref più affidabile. Il nome del branch del WP è solo un ripiego.\nconst rawBranch = wpTitle || webhook.wp_subject || \"task\";\nconst cleanSubject = rawBranch\n  .toLowerCase()\n  .trim()\n  .replace(/[\\s_]+/g, \"-\")\n  .replace(/[^a-z0-9\\-]/g, \"\")\n  .replace(/-+/g, \"-\")\n  .replace(/^-|-$/g, \"\");\n\nconst gitRef = currentTag || `${cleanSubject}-wp${wpId}`;\n\nconst isMatch = (latest?.details || []).some(d =>\n  /status changed from deployed to qa completed/i.test(d.raw || d.html || \"\")\n);\n\n// Estrazione dinamica di Protocollo, Host e Path GitLab\nconst repoUrl = String(webhook.gitlab_repo_url || \"\").trim();\nconst match = repoUrl.match(/^(https?:\\/\\/[^\\/]+)\\/(.+?)(\\.git)?$/i);\n\nlet apiBaseUrl = \"\";\nlet gitlabProjectId = \"\";\nlet host = \"\";\nlet projectPath = \"\";\n\nif (match) {\n  const fullHost = match[1]; // es. https://gitlabdev.aruba.it oppure https://gitlab.com\n  host = fullHost.replace(/^https?:\\/\\//i, '').toLowerCase();\n  projectPath = match[2].replace(/\\.git$/i, \"\").replace(/\\/$/, \"\");\n\n  apiBaseUrl = `${fullHost}/api/v4`;\n  gitlabProjectId = encodeURIComponent(projectPath);\n}\n\n// Risoluzione Token: mappa per host specifico con fallback su token generico\nconst tokenRegistry = {\n  \"gitlabdev.aruba.it\": $env.GITLAB_ARUBA_TOKEN\n};\nconst resolvedToken = tokenRegistry[host] || $env.GITLAB_TOKEN || $env.GITLAB_ARUBA_TOKEN;\n\n// Generazione TARGET TAG\nconst targetTag = currentTag.replace(/^test-/i, \"prod-\").replace(/-wp\\d+.*$/i, \"\");\n\nconst canProceed = isMatch && Boolean(apiBaseUrl) && Boolean(gitlabProjectId) && Boolean(resolvedToken) && Boolean(gitRef);\n\nreturn [{\n  json: {\n    ...webhook,\n    activity_id: latest?.id,\n    current_image_tag: currentTag,\n    target_image_tag: targetTag,\n    repo_path: projectPath,\n    gitlab_host: host,\n    api_base_url: apiBaseUrl,\n    gitlab_project_id: gitlabProjectId,\n    wp_title: wpTitle,\n    git_ref: gitRef,\n    gitlab_pipeline_url: canProceed ? `${apiBaseUrl}/projects/${gitlabProjectId}/pipeline` : \"\",\n    gitlab_auth_token: resolvedToken || \"\",\n    should_retag: canProceed,\n    reason: canProceed\n      ? \"Transizione verificata e target GitLab risolto con successo\"\n      : (!isMatch\n          ? \"Transizione non valida: atteso passaggio da Deployed a QA completed\"\n          : `Host '${host}' non configurato o parametri branch/token mancanti`)\n  }\n}];"
+      },
+      "id": "5733ea6a-ac13-4f2a-8e26-f33fd603d34e",
+      "name": "Estrazione URL e validazione transizione di stato",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.gitlab_pipeline_url }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "PRIVATE-TOKEN",
+              "value": "={{ $json.gitlab_auth_token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  JSON.stringify({\n    \"ref\": $json.git_ref,\n    \"variables\": [\n      { \"key\": \"ACTION\", \"value\": \"retag\" },\n      { \"key\": \"IMAGE_TAG_SOURCE\", \"value\": $json.current_image_tag },\n      { \"key\": \"IMAGE_TAG_TARGET\", \"value\": $json.target_image_tag }\n    ]\n  })\n}}",
+        "options": {}
+      },
+      "id": "fc80b3b5-82ee-41a0-8adb-9ef1ea16dd18",
+      "name": "Trigger GitLab Pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1500,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "3b10d1c5-10b8-4469-b57b-3f91a52e9633",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1720,
+        140
+      ],
+      "webhookId": "af532c91-4458-4d64-b75b-1f94c6abd6f9"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "e5f71583-095b-4e66-9554-10892d8fb0d8",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "=success",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f44e3910-ebd5-41da-9eb1-92cb8be548af",
+      "name": "If",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2120,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "1aaee0c3-5a48-42f9-bb59-f8bc5ceea4f8",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "=running",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            },
+            {
+              "id": "fa28e540-94e4-41dd-9ca9-3312606ecb54",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "=pending",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            },
+            {
+              "id": "0111e6b0-ebf1-4cb8-9b7a-9d6bd1230a5e",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "=created",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "id": "fcf53bb3-fac8-406f-8f86-4ef56f3c6143",
+      "name": "If1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2320,
+        300
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "20e9de13-8f16-430d-8a3a-de5b0729e42c",
+      "name": "No Operation, do nothing1",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2520,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Estrazione URL e validazione transizione di stato').first().json.gitlab_pipeline_url }}s/{{ $('Trigger GitLab Pipeline').first().json.id }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "PRIVATE-TOKEN",
+              "value": "={{ $('Estrazione URL e validazione transizione di stato').first().json.gitlab_auth_token }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "545bf9fb-dd3a-4563-885d-66cdf844ac2e",
+      "name": "Get pipeline status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1900,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "fdfcdb12-9fa3-45a5-a15b-839fbfcab9dd",
+      "name": "Wait1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2500,
+        20
+      ],
+      "webhookId": "47a9be80-69df-443c-b970-8de37dd3d33d"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  JSON.stringify({\n    \"event_type\": \"retag_completed\",\n    \"work_package_id\": $('Estrazione URL e validazione transizione di stato').first().json.work_package_id,\n    \"lock_version\": Number($('Estrazione URL e validazione transizione di stato').first().json.lock_version),\n    \"source_image_tag\": $('Estrazione URL e validazione transizione di stato').first().json.current_image_tag,\n    \"target_image_tag\": $('Estrazione URL e validazione transizione di stato').first().json.target_image_tag,\n    \"pipeline_id\": $('Trigger GitLab Pipeline').first().json.id,\n    \"pipeline_url\": $('Trigger GitLab Pipeline').first().json.web_url,\n    \"git_ref\": $('Estrazione URL e validazione transizione di stato').first().json.git_ref\n  })\n}}",
+        "options": {}
+      },
+      "id": "185bc053-315a-454e-b1df-974931cd7144",
+      "name": "Patch image tag op",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2320,
+        20
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  JSON.stringify({\n    \"event_type\": \"retag_add_comment\",\n    \"work_package_id\": $('Estrazione URL e validazione transizione di stato').first().json.work_package_id,\n    \"comment\": `Promozione in Produzione completata con successo tramite pipeline GitLab CI/CD.\\n\\n- **Immagine di partenza:** \\`${$('Estrazione URL e validazione transizione di stato').first().json.current_image_tag}\\`\\n- **Nuovo Tag:** \\`${$('Estrazione URL e validazione transizione di stato').first().json.target_image_tag}\\`\\n- **Branch:** \\`${$('Estrazione URL e validazione transizione di stato').first().json.git_ref}\\`\\n- **Pipeline GitLab:** [#${$('Trigger GitLab Pipeline').first().json.id}](${$('Trigger GitLab Pipeline').first().json.web_url})`\n  })\n}}",
+        "options": {}
+      },
+      "id": "b03ec491-caad-47c5-ac0b-d603d5b7f0ca",
+      "name": "Commento",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2680,
+        20
+      ]
+    }
+  ],
+  "pinData": {
+    "Webhook": [
+      {
+        "json": {
+          "headers": {
+            "host": "my-n8n.n8n.svc.cluster.local",
+            "user-agent": "Go-http-client/1.1",
+            "content-length": "190",
+            "content-type": "application/json",
+            "accept-encoding": "gzip"
+          },
+          "params": {},
+          "query": {},
+          "body": {
+            "work_package_id": "120",
+            "lock_version": "15",
+            "project_id": "8",
+            "actor_id": "6",
+            "actor_login": "QA1",
+            "current_image_tag": "test-1.0.1",
+            "gitlab_repo_url": "https://gitlabdev.aruba.it/dev-ops/tesi"
+          }
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Get activities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get activities": {
+      "main": [
+        [
+          {
+            "node": "Estrazione URL e validazione transizione di stato",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tranisition correct?": {
+      "main": [
+        [
+          {
+            "node": "Trigger GitLab Pipeline",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Operation, do nothing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Estrazione URL e validazione transizione di stato": {
+      "main": [
+        [
+          {
+            "node": "Tranisition correct?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger GitLab Pipeline": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Get pipeline status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Patch image tag op",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "If1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If1": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Operation, do nothing1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get pipeline status": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait1": {
+      "main": [
+        [
+          {
+            "node": "Commento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch image tag op": {
+      "main": [
+        [
+          {
+            "node": "Wait1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "4a79ac5c-36df-4ef5-9d88-eff8fe031ab4",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
+  },
+  "id": "6YFNWpmhza213KLg",
+  "tags": []
+}

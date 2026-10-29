@@ -1,0 +1,530 @@
+{
+  "name": "Deploy-demo",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "deploy-demo",
+        "options": {}
+      },
+      "id": "3ea945b6-39c9-471e-b312-1c30e586d03e",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        -1460,
+        680
+      ],
+      "webhookId": "98a3ff69-3d8a-478d-99a3-a463478c21e6"
+    },
+    {
+      "parameters": {
+        "url": "=http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/{{ JSON.parse($json.body.body).work_package.id }}/activities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Host",
+              "value": "openproject.localtest.me:8000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e33e6c10-8252-4b92-8c28-28cdea2b297d",
+      "name": "Check status transition",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        -1220,
+        680
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const EXPECTED_HEADER = 'x-argo-application-demo';\n\n// 1. Dati dal Webhook di partenza (Argo Events)\nconst webhookData = $('Webhook').first().json;\nconst rawBody = webhookData.body?.body || webhookData.body || webhookData;\nconst webhookPayload = typeof rawBody === 'string' ? JSON.parse(rawBody) : rawBody;\nconst headers = webhookData.headers || {};\n\n// 2. Estrazione dinamica dell'applicazione dall'Header iniettato dal Secret\nconst argoAppUrl = headers[EXPECTED_HEADER];\nif (!argoAppUrl || typeof argoAppUrl !== 'string') {\n  throw new Error(`[Deploy-demo] Errore: header '${EXPECTED_HEADER}' mancante.`);\n}\nconst argoAppName = argoAppUrl.replace(/\\/+$/, '').split('/').pop();\n\n// 3. Estrazione dinamica dei dati del Work Package e dell'Ambiente\nconst wp = webhookPayload.work_package || {};\nconst project = wp._embedded?.project || webhookPayload.project || {};\nconst targetEnv = String(wp._links?.customField1?.title || '').trim().toUpperCase();\n\n// 4. Parsing delle attività da OpenProject\nconst activitiesRaw = $input.first().json.data || $input.first().json;\nconst activitiesResponse = typeof activitiesRaw === 'string' ? JSON.parse(activitiesRaw) : activitiesRaw;\nconst activities = activitiesResponse._embedded?.elements || [];\n\n// 5. Validazione dell'ultimo cambio di stato\nconst fromRegex = /^ready\\s+(for|to)\\s+demo$/i;\nconst toRegex = /^deploying\\s+demo$/i;\nconst statusChangeRegex = /^Status changed from (.+?) to (.+)$/i;\n\nlet isStatusTransition = false;\nouter:\nfor (let i = activities.length - 1; i >= 0; i--) {\n  const details = activities[i].details || [];\n  for (const d of details) {\n    const text = String(typeof d === 'string' ? d : (d.raw || '')).trim();\n    const match = text.match(statusChangeRegex);\n    if (!match) continue;\n\n    isStatusTransition = fromRegex.test(match[1].trim()) && toRegex.test(match[2].trim());\n    break outer; // Valuta solo l'ultimo cambio di stato in ordine temporale\n  }\n}\n\nreturn [{\n  json: {\n    should_deploy: isStatusTransition,\n    work_package_id: wp.id,\n    lock_version: wp.lockVersion,\n    subject: wp.subject || '',\n    docker_tag: (wp.customField7 || '').trim(),\n    argo_app_name: argoAppName,\n    target_environment: targetEnv,\n    project_id: project.id ?? null,\n    project_name: project.name ?? null\n  }\n}];"
+      },
+      "id": "984ecd51-4707-44bd-8a51-250ea06acbb7",
+      "name": "Parsing e validazione status transition",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1000,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "7f488664-3ccf-42d8-a3f2-b870a000b2fb",
+              "leftValue": "={{ $json.should_deploy }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f266e906-f221-4ab7-ab47-db805bf8a6ab",
+      "name": "If",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -780,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://argocd.devops.aruba.it/api/v1/applications/{{$json.argo_app_name}}/sync",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"revision\": \"HEAD\",\n  \"prune\": false,\n  \"dryRun\": false\n}",
+        "options": {}
+      },
+      "id": "3cea6c3e-a99d-4341-901a-e16e2777615c",
+      "name": "Trigger sync",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        -520,
+        580
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "3bTSmAz95ic8pCwI",
+          "name": "Argo CD API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 30
+      },
+      "id": "fd03f79c-e8d6-429f-99c3-2842670029f0",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -300,
+        580
+      ],
+      "webhookId": "f265a2d3-5c2a-44a1-be51-b207c1ee3d25"
+    },
+    {
+      "parameters": {
+        "url": "=https://argocd.devops.aruba.it/api/v1/applications/{{ $('Parsing e validazione status transition').first().json.argo_app_name }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "5790a1e7-0d21-4e69-8e4e-cefea8c99aee",
+      "name": "Health check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        -80,
+        580
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "3bTSmAz95ic8pCwI",
+          "name": "Argo CD API"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "26b13415-6d79-4f21-a0ba-da0fcf275f59",
+      "name": "No Operation, do nothing",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -520,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "183004a3-6fd7-4261-b177-34bdba28f924",
+              "leftValue": "={{ $json.status.health.status }}",
+              "rightValue": "=Healthy",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "97a55f70-aa29-458f-b5e6-627877adc5a7",
+              "leftValue": "={{ $json.status.operationState.phase }}",
+              "rightValue": "=Succeeded",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "92814cb5-3a32-49a7-9392-4a2a01806fd0",
+      "name": "Healty?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        140,
+        580
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"deploy_success\",\n  \"work_package_id\": {{ $('Parsing e validazione status transition').first().json.work_package_id }},\n  \"lock_version\": {{ $('Parsing e validazione status transition').first().json.lock_version }},\n  \"docker_tag\": \"{{ $('Parsing e validazione status transition').first().json.docker_tag }}\",\n  \"subject\": \"{{ $('Parsing e validazione status transition').first().json.subject }}\",\n  \"argo_app_name\": \"{{ $('Parsing e validazione status transition').first().json.argo_app_name }}\",\n  \"target_environment\": \"{{ $('Parsing e validazione status transition').first().json.target_environment }}\"\n}",
+        "options": {}
+      },
+      "id": "157a25b3-7599-49ad-a68c-21094db21e53",
+      "name": "Payload success",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        460,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "93bdef7b-e447-40cb-a649-c2dfc125782c",
+      "name": "Wait1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        640,
+        460
+      ],
+      "webhookId": "cb975811-d222-420f-b018-e8e0ac1e4111"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"comment_success\",\n  \"work_package_id\": {{ $('Parsing e validazione status transition').first().json.work_package_id }},\n  \"comment\": \"**Deploy completato con successo su Argo CD!**\\n\\n• **Ambiente:** `{{ $('Parsing e validazione status transition').first().json.target_environment }}`\\n• **Applicazione:** `{{ $('Parsing e validazione status transition').first().json.argo_app_name }}`\\n• **Tag Rilasciato:** `{{ $('Parsing e validazione status transition').first().json.docker_tag }}`\\n• **Nuovo Stato:** `DEMO deployed`\\n• **Health State:** Healthy\\n• **Sync State:** Synced\\n\\nL'ambiente DEMO è pronto per la presentazione.\"\n}",
+        "options": {}
+      },
+      "id": "973ca784-1c02-4fff-99b3-3f860e96fa98",
+      "name": "Success comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        840,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"deploy_failed\",\n  \"work_package_id\": {{ $('Parsing e validazione status transition').first().json.work_package_id }},\n  \"lock_version\": {{ $('Parsing e validazione status transition').first().json.lock_version }},\n  \"docker_tag\": \"{{ $('Parsing e validazione status transition').first().json.docker_tag }}\",\n  \"subject\": \"{{ $('Parsing e validazione status transition').first().json.subject }}\",\n  \"argo_app_name\": \"{{ $('Parsing e validazione status transition').first().json.argo_app_name }}\",\n  \"target_environment\": \"{{ $('Parsing e validazione status transition').first().json.target_environment }}\",\n  \"error_message\": \"{{ $('Health check').first().json.status?.operationState?.phase === 'Failed' ? $('Health check').first().json.status?.operationState?.message : 'Health check: ' + $('Health check').first().json.status?.health?.status + ' (Sync: ' + $('Health check').first().json.status?.sync?.status + ')' }}\"\n}",
+        "options": {}
+      },
+      "id": "e7b064ce-069a-4232-9c3f-c4666b299e88",
+      "name": "Deploy failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        460,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "f3ebb2a2-be77-4421-96b3-2b199ee825b3",
+      "name": "Wait2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        640,
+        680
+      ],
+      "webhookId": "ce4595a0-9842-4247-92e2-0dd24745266d"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"comment_failure\",\n  \"work_package_id\": {{ $('Parsing e validazione status transition').first().json.work_package_id }},\n  \"target_environment\": \"{{ $('Parsing e validazione status transition').first().json.target_environment }}\",\n  \"comment\": \"**Deploy fallito su Argo CD!**\\n\\n• **Ambiente:** `{{ $('Parsing e validazione status transition').first().json.target_environment }}`\\n• **Applicazione:** `{{ $('Parsing e validazione status transition').first().json.argo_app_name }}`\\n• **Tag Coinvolto:** `{{ $('Parsing e validazione status transition').first().json.docker_tag }}`\\n• **Nuovo Stato:** `Deploy failed`\\n• **Esito Rilevato:** `{{ $('Health check').first().json.status?.operationState?.phase === 'Failed' ? $('Health check').first().json.status?.operationState?.message : 'Health check: ' + $('Health check').first().json.status?.health?.status + ' (Sync: ' + $('Health check').first().json.status?.sync?.status + ')' }}`\\n\\nIl controllo di salute non è andato a buon fine. Verificare i log e l'immagine.\"\n}",
+        "options": {}
+      },
+      "id": "b60bcea9-f3c3-4448-aef9-f9af6a0e6f86",
+      "name": "Fail comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        840,
+        680
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Check status transition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check status transition": {
+      "main": [
+        [
+          {
+            "node": "Parsing e validazione status transition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsing e validazione status transition": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Trigger sync",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Operation, do nothing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger sync": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Health check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Health check": {
+      "main": [
+        [
+          {
+            "node": "Healty?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Healty?": {
+      "main": [
+        [
+          {
+            "node": "Payload success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Deploy failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Payload success": {
+      "main": [
+        [
+          {
+            "node": "Wait1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait1": {
+      "main": [
+        [
+          {
+            "node": "Success comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deploy failed": {
+      "main": [
+        [
+          {
+            "node": "Wait2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait2": {
+      "main": [
+        [
+          {
+            "node": "Fail comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "0ba9c6eb-992f-447b-954c-f3899f814107",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
+  },
+  "id": "bGE0dbqXFfZUt3lT",
+  "tags": []
+}

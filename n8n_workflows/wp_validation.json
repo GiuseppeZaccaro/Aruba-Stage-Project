@@ -1,0 +1,985 @@
+{
+  "name": "wp-validation",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "wp-validation",
+        "options": {}
+      },
+      "id": "3e5cef64-4e77-4614-92e6-0d5a2edcf3fe",
+      "name": "Get project and wp informations",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        420,
+        300
+      ],
+      "webhookId": "e43d7407-1576-4acc-8627-680e79742141"
+    },
+    {
+      "parameters": {
+        "url": "http://openproject.openproject.svc.cluster.local:8080/api/v3/memberships",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "filters",
+              "value": "={{ JSON.stringify([ { project: { operator: \"=\", values: [ String($json.project_id ?? '') ] } } ]) }}"
+            },
+            {
+              "name": "pageSize",
+              "value": "200"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Host",
+              "value": "openproject.localtest.me:8000"
+            },
+            {
+              "name": "Accept",
+              "value": "application/hal+json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e76af239-b6e2-4c15-8461-bb3312d2bbb1",
+      "name": "HTTP Request",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        860,
+        300
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "//input.all restituisce tutti gli item in ingresso al nodo (funzione di n8n)\n//map. scorre ogni item in ingressi e per ciascuno restituisce un oggetto trasformato\nreturn $input.all().map(item => { \n  let raw = item.json.body;\n  if (typeof raw?.body === 'string') { //uso ? per restituire undefined ed evitare blocchi/errori\n    raw = JSON.parse(raw.body);\n  } else if (typeof raw === 'string') {\n    raw = JSON.parse(raw);\n  } else if (raw?.body) {\n    raw = raw.body;\n  }\n\n  const wp = raw.work_package || {};\n  const project = wp._embedded?.project || {};\n  const actor = raw.actor || {};\n  const assignee = wp._embedded?.assignee || null;\n  const status = wp.status || wp._embedded?.status || {};\n  \n  // se l'autore dell'evento è il bot, interrompi subito\n  const BOT_USER_ID = 14;\n  if (actor.id === BOT_USER_ID) {\n    return null;\n  }\n\n  // Se il ticket si trova già nello stato Rejected\n  if (status.id === 14 || status.name === 'Rejected') {\n    return null;\n  }\n\n  const actorId = actor.id ?? null; // ?? operatore di fallback (restituisce valore a destra se quello a sinistra è null o undefined)\n  const assigneeId = assignee?.id ?? null;\n\n  // Nomi del valore segnaposto presente nel campo personalizzato \"ambienti di progetto\" del progetto template.\n  // Il confronto ignora maiuscole, spazi, punteggiatura ed emoji (es. \"⚠ Da configurare\" = \"DA CONFIGURARE\").\n  const PLACEHOLDER_ENVS = ['DA CONFIGURARE'];\n  const normalizeEnv = value => String(value).toUpperCase().replace(/[^A-Z0-9]/g, '');\n  const PLACEHOLDER_KEYS = PLACEHOLDER_ENVS.map(normalizeEnv);\n\n  // Estrazione e normalizzazione ambienti di progetto\n  const rawProjectEnvs = project._links?.customField11 || project.customField11 || [];\n  // controlla se rawProjectEnvs è un'array ed estrae la proprietà title per ogni elemento\n  const allProjectEnvs = Array.isArray(rawProjectEnvs)\n    ? rawProjectEnvs.map(env => (typeof env === 'object' && env !== null ? env.title : env)).filter(Boolean)\n    : [];\n\n  // Il segnaposto viene escluso: il resto del workflow vede solo ambienti reali\n  const isPlaceholder = env => PLACEHOLDER_KEYS.includes(normalizeEnv(env));\n  const projectHasPlaceholder = allProjectEnvs.some(isPlaceholder);\n  const projectAvailableEnvs = allProjectEnvs.filter(env => !isPlaceholder(env));\n\n  return {\n    json: {\n      lock_version: wp.lockVersion ?? 0,\n      current_status_id: status.id ?? null,\n      current_status_name: status.name ?? null,\n      project_id: project.id ?? null,\n      project_name: project.name ?? null,\n      work_package_id: wp.id ?? null,\n      work_package_subject: wp.subject ?? null,\n      actor_id: actorId,\n      actor_name: actor.name ?? null,\n      actor_login: actor.login ?? null, // aggiunto: serve al nodo di validazione per isActorBot (fallback su actor_login)\n      actor_role: actor.admin ? 'Administrator' : 'User',\n      assignee_id: assigneeId,\n      assignee_name: assignee?.name ?? null,\n      assignee_login: assignee?.login ?? null, // aggiunto: serve al nodo di validazione per isAssigneeQA (fallback su assignee_login)\n      assignee_email: assignee?.email ?? null,\n      is_actor_assignee: actorId !== null && assigneeId !== null && String(actorId) === String(assigneeId), // aggiunto: fallback Admin auto-assegnato\n\n      // Custom Fields\n      target_environment: wp._links?.customField1?.title ?? null,\n      project_available_environments: projectAvailableEnvs,\n      project_has_placeholder: projectHasPlaceholder,\n      image_tag: wp.customField7,\n      dev_tag_verified: wp.customField13\n    }\n  };\n}).filter(Boolean); // Rimuove gli elementi null scartati dai filtri"
+      },
+      "id": "12908a59-437a-4aa0-b905-22c0821e41b9",
+      "name": "Parsing data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        640,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const prevData = $('Parsing data').first().json;\n\nlet responseData = $input.first().json.data || $input.first().json;\nif (typeof responseData === 'string') {\n  try {\n    responseData = JSON.parse(responseData);\n  } catch (e) {\n    responseData = {};\n  }\n}\n\n// Tutte le membership del progetto restituite dalla chiamata OpenProject\nconst memberships = responseData._embedded?.elements || [];\n\n// Ricava l'id numerico dell'utente a cui appartiene una membership\nfunction getPrincipalId(m) {\n  const href = m._links?.principal?.href || m._links?.user?.href || '';\n  const match = href.match(/(\\d+)$/);\n  return match ? parseInt(match[1], 10) : null;\n}\n\n// Estrae i ruoli di progetto per uno specifico userId\nfunction rolesForUser(userId) {\n  if (userId === null || userId === undefined) return [];\n  const userMemberships = memberships.filter(m => String(getPrincipalId(m)) === String(userId));\n  return userMemberships.flatMap(m =>\n    (m._links?.roles || []).map(r => ({\n      id: r.href ? parseInt(r.href.split('/').pop(), 10) : null,\n      name: r.title\n    }))\n  );\n}\n\n// Ruoli di progetto dell'Assignee\nconst assigneeRoleDetails = rolesForUser(prevData.assignee_id);\nlet assigneeRoleNames = assigneeRoleDetails.map(r => r.name);\n\n// Fallback: se l'assignee non ha membership esplicita ma è l'Admin globale\nif (assigneeRoleNames.length === 0 && prevData.is_actor_assignee && prevData.actor_role === 'Administrator') {\n  assigneeRoleNames = ['Administrator'];\n} else if (assigneeRoleNames.length === 0) {\n  assigneeRoleNames = ['No Role'];\n}\n\n// Ruoli di progetto dell'Actor\nconst actorRoleDetails = rolesForUser(prevData.actor_id);\nlet actorRoleNames = actorRoleDetails.map(r => r.name);\nif (actorRoleNames.length === 0) {\n  actorRoleNames = ['No Role'];\n}\n\nreturn {\n  json: {\n    ...prevData,\n    assignee_project_roles: assigneeRoleNames,\n    assignee_project_role_details: assigneeRoleDetails,\n    assignee_primary_role: assigneeRoleNames[0],\n    actor_project_roles: actorRoleNames,\n    actor_project_role_details: actorRoleDetails,\n    actor_primary_role: actorRoleNames[0]\n  }\n};"
+      },
+      "id": "5d4907ef-d1dd-4cbd-8318-18b640771b0f",
+      "name": "Rule informations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const item = $('Rule informations').first().json;\n\nlet activitiesResponse = $input.item.json.data || $input.item.json;\nif (typeof activitiesResponse === 'string') {\n  try { activitiesResponse = JSON.parse(activitiesResponse); } catch (e) { activitiesResponse = {}; }\n}\nconst activities = activitiesResponse._embedded?.elements || [];\n\nconst ENVIRONMENT_ROLE_RULES = {\n  'INTEGRATION':  ['Sviluppatore'],\n  'TEST':         ['QA'],\n  'PERFORMANCE':  ['QA'],\n  'DEMO':         ['Product Owner'],\n  'PRODUZIONE':   ['Product Owner']\n};\n\nconst errors = [];\nconst targetEnv = (item.target_environment || '').trim().toUpperCase();\n\n//Verifica Ambiente Target\nif (!targetEnv) {\n  errors.push('Il Work Package non ha un ambiente target specificato.');\n}\n\n//Verifica abilitazione ambiente nel Progetto\nconst rawAvailable = item.project_available_environments || [];\nconst availableEnvs = rawAvailable.map(env => {\n  if (typeof env === 'string') return env.trim().toUpperCase();\n  return (env.title || env.name || env.value || '').trim().toUpperCase();\n}).filter(Boolean);\n\n// Progetto non configurato: nel campo obbligatorio è rimasto solo il segnaposto\nconst isProjectUnconfigured = Boolean(item.project_has_placeholder) && availableEnvs.length === 0;\nif (isProjectUnconfigured) {\n  errors.push(`Il progetto \"${item.project_name}\" non è configurato: negli ambienti di progetto è presente solo il valore segnaposto. Selezionare gli ambienti reali nelle impostazioni del progetto.`);\n}\n\n// PERFORMANCE richiede obbligatoriamente TEST\nconst hasPerfEnv = availableEnvs.includes('PERFORMANCE');\nconst hasTestEnv = availableEnvs.includes('TEST');\n\nif (hasPerfEnv && !hasTestEnv) {\n  errors.push(`Configurazione progetto non consentita per \"${item.project_name}\": l'ambiente \"PERFORMANCE\" non può essere abilitato senza \"TEST\". Aggiungere \"TEST\" agli ambienti di progetto nelle impostazioni.`);\n}\n\nlet isEnvInProject = availableEnvs.length === 0 || availableEnvs.includes(targetEnv);\nif (!isEnvInProject && availableEnvs.length > 0) {\n  errors.push(`L'ambiente \"${targetEnv}\" non è abilitato nel progetto (${availableEnvs.join(', ')}).`);\n}\n\n// Ruoli, flag e stato\nconst assigneeRoles = item.assignee_project_roles || [];\nconst allowedRoles = ENVIRONMENT_ROLE_RULES[targetEnv] || [];\nlet isAssigneeRoleCompatible = false;\nlet shouldPromoteToTest = false;\nlet shouldRollbackToIntegration = false;\nlet shouldPromoteToDemo = false;\nlet shouldPromoteToProd = false;\nlet shouldRollbackEnvToQACompleted = false;\nlet blockedEnvironment = '';\nlet allowedEnvironmentHint = '';\n// Motivo del rollback ambiente (usato nei messaggi di commento e Discord)\nlet rollbackReason = '';\n// Stato di ripristino in caso di rollback (default: QA Completed)\nlet restoredStatusId = 22;\nlet restoredStatusName = 'QA Completed';\n\nconst currentStatus = String(item.current_status_name || item.status_name || '').trim().toLowerCase();\n\nconst isAssigneeQA = Boolean(\n  assigneeRoles.some(role => role.toLowerCase() === 'qa') ||\n  /^qa/i.test(item.assignee_login || '') ||\n  /qa/i.test(item.assignee_email || '')\n);\n\nconst isAssigneeDev = assigneeRoles.some(role =>\n  role.toLowerCase() === 'sviluppatore' || role.toLowerCase() === 'developer'\n);\n\nconst isAssigneePO = Boolean(\n  assigneeRoles.some(role => {\n    const r = role.toLowerCase();\n    return r === 'product owner';\n  }) ||\n  /^po/i.test(item.assignee_login || '') ||\n  /po/i.test(item.assignee_email || '')\n);\n\nconst isSelfAssignment = Boolean(\n  item.is_actor_assignee === true ||\n  (item.actor_id != null && item.assignee_id != null && String(item.actor_id).trim() === String(item.assignee_id).trim())\n);\n\n//Handover QA (INTEGRATION -> TEST)\nconst isHandoverAttempt = (\n  targetEnv === 'INTEGRATION' &&\n  isAssigneeQA &&\n  currentStatus === 'ready to test' &&\n  isSelfAssignment\n);\n\n//Rollback Dev (TEST -> INTEGRATION)\nconst isDevRollbackAttempt = (\n  targetEnv === 'TEST' &&\n  currentStatus === 'bug fix' &&\n  isAssigneeDev &&\n  item.dev_tag_verified === true\n);\n\n//Handover PO (TEST/PERFORMANCE -> PO in stato QA Completed)\nconst isProdImageTag = /^prod-\\d+\\.\\d+\\.\\d+$/i.test(String(item.image_tag || '').trim());\nconst isPOAssignmentAttempt = (\n  (targetEnv === 'TEST' || targetEnv === 'PERFORMANCE') &&\n  isAssigneePO &&\n  currentStatus === 'qa completed'\n);\n\nconst isReadyForDemoAttempt = (currentStatus === 'ready for demo' || currentStatus === 'ready to demo');\nconst isReadyForProdAttempt = (currentStatus === 'ready for prod' || currentStatus === 'ready to prod');\n\nconst isDemoPromotionAttempt = (\n  (targetEnv === 'TEST' || targetEnv === 'PERFORMANCE') &&\n  isAssigneePO &&\n  isReadyForDemoAttempt\n);\n\n//Promozione PRODUZIONE (TEST/PERFORMANCE -> PRODUZIONE)\nconst isProdPromotionAttempt = (\n  (targetEnv === 'TEST' || targetEnv === 'PERFORMANCE') &&\n  isAssigneePO &&\n  isReadyForProdAttempt\n);\n\n//Promozione DEMO -> PRODUZIONE (DEMO deployed -> Ready for prod), solo se il progetto ha entrambi gli ambienti\nconst isDemoToProdAttempt = (\n  targetEnv === 'DEMO' &&\n  isReadyForProdAttempt &&\n  availableEnvs.includes('DEMO') &&\n  availableEnvs.includes('PRODUZIONE')\n);\n\n// Verifica l'ultimo cambio di stato verso \"Ready for prod\" partiva da \"DEMO deployed\"\nfunction checkDemoDeployedToReadyForProd() {\n  const statusChangeRegex = /^Status changed from (.+?) to (.+)$/i;\n\n  for (let i = activities.length - 1; i >= 0; i--) {\n    for (const d of (activities[i].details || [])) {\n      const text = String(typeof d === 'string' ? d : (d.raw || '')).trim();\n      const m = text.match(statusChangeRegex);\n      if (!m) continue;\n\n      const from = m[1].trim().toLowerCase();\n      const to = m[2].trim().toLowerCase();\n      if (!/^ready\\s+(for|to)\\s+prod$/.test(to)) continue;\n\n      return { found: true, fromDemoDeployed: from === 'demo deployed' };\n    }\n  }\n  return { found: false, fromDemoDeployed: false };\n}\n\n// Stato da cui è partito l'ultimo cambio verso \"Ready for demo/prod\" (null se non trovato)\nfunction getStatusBeforeLastReadyTransition() {\n  const statusChangeRegex = /^Status changed from (.+?) to (.+)$/i;\n\n  for (let i = activities.length - 1; i >= 0; i--) {\n    for (const d of (activities[i].details || [])) {\n      const text = String(typeof d === 'string' ? d : (d.raw || '')).trim();\n      const m = text.match(statusChangeRegex);\n      if (!m) continue;\n\n      const to = m[2].trim().toLowerCase();\n      if (!/^ready\\s+(for|to)\\s+(demo|prod)$/.test(to)) continue;\n\n      return m[1].trim().toLowerCase();\n    }\n  }\n  return null;\n}\n\n// CASO target_environment già DEMO o PRODUZIONE dalla creazione\nconst isDirectEnvTransitionAttempt =\n  (targetEnv === 'DEMO' || targetEnv === 'PRODUZIONE') &&\n  (isReadyForDemoAttempt || isReadyForProdAttempt);\n\nif (!item.assignee_id) {\n  errors.push('Il Work Package non ha alcun utente assegnato.');\n} else if (isProjectUnconfigured) {\n  // Progetto con solo segnaposto: l'errore di configurazione è già stato registrato,\n  // si evita di valutare gli altri rami per non generare messaggi doppi o fuorvianti.\n} else if (isHandoverAttempt) {\n  const isTestSupported = availableEnvs.length === 0 || availableEnvs.includes('TEST');\n  if (isTestSupported) {\n    isAssigneeRoleCompatible = true;\n    shouldPromoteToTest = true;\n  } else {\n    errors.push(`Impossibile assegnare al QA: l'ambiente \"TEST\" non è configurato tra quelli abilitati per questo progetto (${availableEnvs.join(', ')}).`);\n  }\n} else if (isDevRollbackAttempt) {\n  const isIntegrationSupported = availableEnvs.length === 0 || availableEnvs.includes('INTEGRATION');\n  if (isIntegrationSupported) {\n    isAssigneeRoleCompatible = true;\n    shouldRollbackToIntegration = true;\n  } else {\n    errors.push(`Impossibile riassegnare allo Sviluppatore: l'ambiente \"INTEGRATION\" non è abilitato nel progetto (${availableEnvs.join(', ')}).`);\n  }\n} else if (isPOAssignmentAttempt) {\n  const hasDemoOrProd = availableEnvs.length === 0 || availableEnvs.includes('DEMO') || availableEnvs.includes('PRODUZIONE');\n  if (!hasDemoOrProd) {\n    errors.push(`Impossibile assegnare al Product Owner: il progetto non prevede né l'ambiente \"DEMO\" né \"PRODUZIONE\" (${availableEnvs.join(', ')}).`);\n  }\n  if (!isProdImageTag) {\n    errors.push(`Impossibile assegnare al Product Owner: customField7 deve contenere un tag immagine di produzione nel formato 'prod-x.y.z' (valore attuale: \"${item.image_tag || 'vuoto'}\").`);\n  }\n  if (hasDemoOrProd && isProdImageTag) {\n    isAssigneeRoleCompatible = true;\n  }\n} else if (isDemoPromotionAttempt) {\n  const isDemoSupported = availableEnvs.includes('DEMO');\n  isAssigneeRoleCompatible = true;\n  if (isDemoSupported) {\n    shouldPromoteToDemo = true;\n  } else {\n    shouldRollbackEnvToQACompleted = true;\n    blockedEnvironment = 'DEMO';\n    allowedEnvironmentHint = availableEnvs.includes('PRODUZIONE') ? 'PRODUZIONE' : '';\n  }\n} else if (isProdPromotionAttempt) {\n  const isProdSupported = availableEnvs.includes('PRODUZIONE');\n  isAssigneeRoleCompatible = true;\n  if (isProdSupported) {\n    shouldPromoteToProd = true;\n  } else {\n    shouldRollbackEnvToQACompleted = true;\n    blockedEnvironment = 'PRODUZIONE';\n    allowedEnvironmentHint = availableEnvs.includes('DEMO') ? 'DEMO' : '';\n  }\n} else if (isDemoToProdAttempt) {\n  // Target DEMO, progetto con DEMO e PRODUZIONE, richiesta Ready for prod:\n  // consentito solo se si parte da \"DEMO deployed\", altrimenti rollback a QA Completed\n  const check = checkDemoDeployedToReadyForProd();\n  isAssigneeRoleCompatible = true;\n  if (check.found && check.fromDemoDeployed) {\n    shouldPromoteToProd = true;\n  } else {\n    shouldRollbackEnvToQACompleted = true;\n    blockedEnvironment = 'PRODUZIONE';\n    allowedEnvironmentHint = '';\n    rollbackReason = `Il Work Package ha ambiente target **DEMO**: per passare a \"Ready for prod\" deve prima trovarsi nello stato \"DEMO deployed\", oppure l'ambiente target va cambiato in PRODUZIONE.`;\n    // restoredStatusId / restoredStatusName restano ai default (22 / QA Completed)\n  }\n} else if (isDirectEnvTransitionAttempt) {\n  const requestedEnv = isReadyForDemoAttempt ? 'DEMO' : 'PRODUZIONE';\n  const hasDemoEnv = availableEnvs.includes('DEMO');\n  const hasProdEnv = availableEnvs.includes('PRODUZIONE');\n  const bothEnvs = hasDemoEnv && hasProdEnv;\n\n  const allowed = requestedEnv === 'DEMO'\n    ? (hasDemoEnv && (!bothEnvs || targetEnv === 'DEMO'))\n    : (hasProdEnv && (!bothEnvs || targetEnv === 'PRODUZIONE'));\n\n  isAssigneeRoleCompatible = true;\n  if (!allowed) {\n    shouldRollbackEnvToQACompleted = true;\n    blockedEnvironment = requestedEnv;\n    allowedEnvironmentHint = requestedEnv === 'DEMO' ? 'PRODUZIONE' : 'DEMO';\n\n    // Motivo corretto: ambiente non abilitato nel progetto oppure incoerente con il target\n    const envIsAvailable = requestedEnv === 'DEMO' ? hasDemoEnv : hasProdEnv;\n    rollbackReason = envIsAvailable\n      ? `Il Work Package ha ambiente target **${targetEnv}**: la transizione verso **${requestedEnv}** non è coerente con l'ambiente target.`\n      : `L'ambiente **${requestedEnv}** non è abilitato nel progetto **${item.project_name}** (ambienti abilitati: ${availableEnvs.join(', ') || 'nessuno'}).`;\n\n    // Progetto con solo DEMO: se si partiva da \"DEMO deployed\" si torna a DEMO deployed.\n    // In ogni altro caso (es. partenza da QA Completed) si resta al default QA Completed.\n    if (targetEnv === 'DEMO' && requestedEnv === 'PRODUZIONE' && !hasProdEnv) {\n      const previousStatus = getStatusBeforeLastReadyTransition();\n      if (previousStatus === 'demo deployed') {\n        restoredStatusId = 25;\n        restoredStatusName = 'DEMO deployed';\n        allowedEnvironmentHint = '';\n      }\n    }\n  }\n} else if (targetEnv && allowedRoles.length > 0) {\n  isAssigneeRoleCompatible = assigneeRoles.some(role =>\n    allowedRoles.some(allowed => allowed.toLowerCase() === role.toLowerCase())\n  );\n\n  if (!isAssigneeRoleCompatible) {\n    errors.push(`L'assegnatario (${item.assignee_name}) ha ruolo [${assigneeRoles.join(', ')}], incompatibile con l'ambiente \"${targetEnv}\". Ruolo richiesto: [${allowedRoles.join(', ')}].`);\n  }\n} else if (targetEnv && allowedRoles.length === 0) {\n  errors.push(`L'ambiente \"${targetEnv}\" non appartiene a nessuna regola di rilascio configurata.`);\n}\n\n// Motivo di default del rollback (ambiente non abilitato), per i rami che non lo impostano esplicitamente\nif (shouldRollbackEnvToQACompleted && !rollbackReason) {\n  rollbackReason = `L'ambiente **${blockedEnvironment}** non è disponibile per questo Work Package sul progetto **${item.project_name}** (ambienti abilitati: ${availableEnvs.join(', ') || 'nessuno'}).`;\n}\n\n// Evita che Rejected e rollback partano insieme: se ci sono errori prevale il rifiuto\nif (errors.length > 0) {\n  shouldRollbackEnvToQACompleted = false;\n}\n\nconst shouldRejectStatus = errors.length > 0;\nconst isValid = !shouldRejectStatus;\n\n// Avviso non bloccante: segnaposto dimenticato accanto ad ambienti reali\nconst placeholderWarning = (item.project_has_placeholder && availableEnvs.length > 0)\n  ? `\\n\\n**Configurazione progetto:** tra gli ambienti del progetto **${item.project_name}** è ancora presente il valore segnaposto. Rimuoverlo dalle impostazioni del progetto.`\n  : '';\n\nlet handoverComment = shouldPromoteToTest\n  ? `**Handover QA Riuscito:** Il task è stato preso in carico da **${item.assignee_name}** (QA). Ambiente target aggiornato automaticamente da \\`INTEGRATION\\` a \\`TEST\\`.`\n  : shouldPromoteToDemo\n  ? `**Promozione Ambiente Riuscita:** Passaggio a DEMO confermato dal Product Owner **${item.assignee_name}**. Ambiente target aggiornato automaticamente da \\`${targetEnv}\\` a \\`DEMO\\`.`\n  : shouldPromoteToProd\n  ? `**Promozione Ambiente Riuscita:** Passaggio a PRODUZIONE confermato dal Product Owner **${item.assignee_name}**. Ambiente target aggiornato automaticamente da \\`${targetEnv}\\` a \\`PRODUZIONE\\`.`\n  : \"\";\n\nif (handoverComment) {\n  handoverComment += placeholderWarning;\n}\n\nlet demoRollbackComment = shouldRollbackEnvToQACompleted\n  ? `**Transizione a ${blockedEnvironment} respinta:** ${rollbackReason}\\n\\nIl ticket è stato ripristinato automaticamente allo stato \\`${restoredStatusName}\\`.${allowedEnvironmentHint ? ` È possibile procedere promuovendo verso l'ambiente di ${allowedEnvironmentHint}.` : ''}${placeholderWarning}`\n  : \"\";\n\nlet discordMessage = shouldRollbackEnvToQACompleted\n  ? `**Transizione ${blockedEnvironment} Rifiutata** sul Work Package #${item.work_package_id} (${item.work_package_subject}) nel progetto **${item.project_name}**: ${rollbackReason} Il ticket è stato ripristinato allo stato **${restoredStatusName}**.`\n  : \"\";\n\nlet rejectionMessage = errors.length > 0\n  ? `**Work package #${item.work_package_id} Rifiutato:**\\n• ` + errors.join(\"\\n• \") + placeholderWarning\n  : \"\";\n\nreturn {\n  json: {\n    ...item,\n    validation: {\n      is_valid: isValid,\n      should_reject_status: shouldRejectStatus,\n      is_env_in_project: isEnvInProject,\n      is_project_unconfigured: isProjectUnconfigured,\n      is_assignee_role_compatible: isAssigneeRoleCompatible,\n      should_promote_to_test: shouldPromoteToTest,\n      should_rollback_to_integration: shouldRollbackToIntegration,\n      should_promote_to_demo: shouldPromoteToDemo,\n      should_promote_to_prod: shouldPromoteToProd,\n      should_rollback_env_to_qa_completed: shouldRollbackEnvToQACompleted,\n      blocked_environment: blockedEnvironment,\n      restored_status_id: restoredStatusId,\n      restored_status_name: restoredStatusName,\n      allowed_environment_hint: allowedEnvironmentHint,\n      rollback_reason: rollbackReason,\n      target_environment: targetEnv,\n      project_available_environments: availableEnvs,\n      checked_assignee_roles: assigneeRoles,\n      allowed_roles_for_env: allowedRoles,\n      errors: errors,\n      rejection_message: rejectionMessage,\n      handover_comment: handoverComment,\n      demo_rollback_comment: demoRollbackComment,\n      discord_message: discordMessage\n    }\n  }\n};"
+      },
+      "id": "e2b86d5d-a022-4c8e-a704-54d73f5fed04",
+      "name": "check conditions",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{$('check conditions').first().json }}",
+        "options": {}
+      },
+      "id": "c85ca579-e021-47b2-8ec8-72032b1f7884",
+      "name": "Status to rejected",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2240,
+        80
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "9088e819-c4bc-4c40-a3af-27b3e52737a4",
+      "name": "Wait",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2040,
+        80
+      ],
+      "webhookId": "ffc3b933-6da7-4022-9ead-f5b9b6ae8ee1"
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "170b127a-0195-45a5-866b-de0984dff399",
+      "name": "Wait1",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        80
+      ],
+      "webhookId": "85dfa80d-ecd6-44ef-be8d-870c6edf570a"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"wp_validation_add_comment\",\n  \"work_package_id\": {{ $('Wait').first().json.work_package_id }},\n  \"validation\": {\n    \"rejection_message\": {{ JSON.stringify($('Wait').first().json.validation.rejection_message) }}\n  }\n}",
+        "options": {}
+      },
+      "id": "29235f27-00dc-4ff3-824b-4535fbe172d7",
+      "name": "Commento di rifiuto",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2600,
+        80
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "9108682c-9044-404a-bac2-17673da02f8b",
+      "name": "Wait2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2040,
+        -120
+      ],
+      "webhookId": "f566f6e1-f036-4012-869b-edd7970a5816"
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "5cc775a5-5e69-4c27-9f2f-79ade4818c0b",
+      "name": "Wait3",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2420,
+        -120
+      ],
+      "webhookId": "ea1d5ccc-f1b7-4463-be1a-0b647582bce3"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"promote_add_comment\",\n  \"work_package_id\": {{ $('check conditions').first().json.work_package_id }},\n  \"comment\": {{ JSON.stringify($('check conditions').first().json.validation.handover_comment) }}\n}",
+        "options": {}
+      },
+      "id": "8d2e2c8b-8075-4eee-b058-a704110da848",
+      "name": "Commento di transizione corretta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2600,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"promote_target_to_test\",\n  \"work_package_id\": {{ $('check conditions').first().json.work_package_id }},\n  \"lock_version\": {{ $('check conditions').first().json.lock_version }},\n  \"assignee_name\": {{ JSON.stringify($('check conditions').first().json.assignee_name) }}\n}",
+        "options": {}
+      },
+      "id": "098bc6c3-13d1-4ef5-942f-b90b349835ba",
+      "name": "Passaggio Corretto INTEGRATION->TEST",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2240,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/{{ $('check conditions').first().json.work_package_id }}/activities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Host",
+              "value": "openproject.localtest.me:8000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "e1623988-2516-4771-afca-929a63abded2",
+      "name": "GET last dev-tag image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2040,
+        300
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const prevData = $('check conditions').first().json;\n\nlet responseData = $input.first().json.data || $input.first().json;\nif (typeof responseData === 'string') {\n  try {\n    responseData = JSON.parse(responseData);\n  } catch (e) {\n    responseData = {};\n  }\n}\n\nconst activities = responseData._embedded?.elements || [];\n\n//Estrazione semver (es. da 'test-1.1.1' ricava '1.1.1')\nconst semver = (prevData.image_tag || '').replace(/^test-/i, '');\n\n//Regex mirata sul formato dev-x.y.z-<build>\nconst devTagRegex = new RegExp(`\\\\bdev-${semver.replace(/\\\\./g, '\\\\.')}-[a-zA-Z0-9_.-]+\\\\b`, 'i');\n\nlet foundDevTag = null;\n\n//Scansione a ritroso per trovare l'ultimo tag dev generato\nfor (let i = activities.length - 1; i >= 0; i--) {\n  const actString = JSON.stringify(activities[i]);\n  const match = actString.match(devTagRegex);\n  if (match) {\n    foundDevTag = match[0];\n    break;\n  }\n}\n\nconst rollbackComment = `**Rientro in Sviluppo (Deploy Failed):** WP riassegnato a **${prevData.assignee_name}** (Sviluppatore). Ambiente ripristinato a \\`INTEGRATION\\`, stato impostato su \\`In progress\\`, ripristinato tag immagine \\`${foundDevTag}\\` e flag dev-tag-verified impostato su \\`false\\`.`;\n\nreturn {\n  json: {\n    ...prevData,\n    rollback: {\n      target_status: \"In progress\",\n      target_environment: \"INTEGRATION\",\n      dev_tag_verified: false,\n      restored_image_tag: foundDevTag,\n      rollback_comment: rollbackComment\n    }\n  }\n};"
+      },
+      "id": "3cbd8f11-7e99-484d-abd3-d0a3ac4c9ccb",
+      "name": "Estrazione latest dev tag",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "f4255497-9157-4ad4-80e5-875d47be2851",
+      "name": "Wait4",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2600,
+        300
+      ],
+      "webhookId": "d34e8a6d-588e-4c6e-aec3-629796718ece"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"rollback_target_to_integration\",\n  \"work_package_id\": {{ $('Estrazione latest dev tag').first().json.work_package_id }},\n  \"lock_version\": {{ $('Estrazione latest dev tag').first().json.lock_version }},\n  \"assignee_id\": {{ $('Estrazione latest dev tag').first().json.assignee_id }},\n  \"assignee_name\": {{ JSON.stringify($('Estrazione latest dev tag').first().json.assignee_name) }},\n  \"target_status\": {{ JSON.stringify($('Estrazione latest dev tag').first().json.rollback.target_status) }},\n  \"target_environment\": {{ JSON.stringify($('Estrazione latest dev tag').first().json.rollback.target_environment) }},\n  \"dev_tag_verified\": {{ $('Estrazione latest dev tag').first().json.rollback.dev_tag_verified }},\n  \"image_tag\": {{ JSON.stringify($('Estrazione latest dev tag').first().json.rollback.restored_image_tag) }}\n}",
+        "options": {}
+      },
+      "id": "3cc2936b-0a48-4e3b-bea1-ce4a068daa4e",
+      "name": "Patch TEST->INTEGRATION",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2420,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"rollback_add_comment\",\n  \"work_package_id\": {{ $('Estrazione latest dev tag').first().json.work_package_id }},\n  \"comment\": {{ JSON.stringify($('Estrazione latest dev tag').first().json.rollback.rollback_comment) }}\n}",
+        "options": {}
+      },
+      "id": "87f70455-0aee-4bb6-b3d4-42b960c2f1da",
+      "name": "Rollback comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2780,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"demo_rollback_status\",\n  \"work_package_id\": {{ $('check conditions').first().json.work_package_id }},\n  \"lock_version\": {{ $('check conditions').first().json.lock_version }},\n  \"actor_name\": {{ JSON.stringify($('check conditions').first().json.actor_name) }},\n  \"project_name\": {{ JSON.stringify($('check conditions').first().json.project_name) }},\n  \"project_environments\": {{ JSON.stringify($('check conditions').first().json.validation.project_available_environments.join(', ')) }},\n  \"blocked_environment\": {{ JSON.stringify($('check conditions').first().json.validation.blocked_environment) }},\n   \"allowed_environment_hint\": {{ JSON.stringify($('check conditions').first().json.validation.allowed_environment_hint) }},\n  \"restored_status_id\": {{ $('check conditions').first().json.validation.restored_status_id }},\n  \"restored_status_name\": {{ JSON.stringify($('check conditions').first().json.validation.restored_status_name) }}\n}",
+        "options": {}
+      },
+      "id": "a59a6470-5fcf-4923-97a4-a73178844701",
+      "name": "HTTP Request2",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2220,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 3
+      },
+      "id": "57a9e12f-cf93-4397-a3ac-73ceb824a701",
+      "name": "Wait5",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2440,
+        680
+      ],
+      "webhookId": "e111318f-8335-435e-8a35-433231f042bf"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"demo_add_comment\",\n  \"work_package_id\": {{ $('check conditions').first().json.work_package_id }},\n  \"comment\": {{ JSON.stringify($('check conditions').first().json.validation.demo_rollback_comment) }}\n}",
+        "options": {}
+      },
+      "id": "19d7d028-5b12-449e-bf4f-b80f53bd8841",
+      "name": "HTTP Request3",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2660,
+        680
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "eec4b39a-e68e-4339-b98e-36e9c2e635fe",
+      "name": "Wait6",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2040,
+        680
+      ],
+      "webhookId": "b795d760-9ffe-4ac0-beaa-bc412fb8b937"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"env_to_prod\",\n  \"work_package_id\": {{ $('check conditions').first().json.work_package_id }},\n  \"lock_version\": {{ $('check conditions').first().json.lock_version }}\n}",
+        "options": {}
+      },
+      "id": "0e40e480-bcb0-4224-96d5-88007cc2a5b8",
+      "name": "Promote target to prod",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1860,
+        840
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"target_to_demo\",\n  \"work_package_id\": {{ $('check conditions').first().json.work_package_id }},\n  \"lock_version\": {{ $('check conditions').first().json.lock_version }}\n}",
+        "options": {}
+      },
+      "id": "83d9759e-5ec0-49cc-864a-2c9b2da86c28",
+      "name": "Promote target to demo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2040,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/{{ $('Parsing data').first().json.work_package_id }}/activities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Host ",
+              "value": "openproject.localtest.me:8000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9ee1d959-21c1-4658-a357-6c0d1c633c33",
+      "name": "GET activities",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1260,
+        300
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.validation.should_promote_to_test }}",
+                    "rightValue": "=true",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "6393b69c-c3fd-4afd-8c62-439dbb33c2fe",
+                    "leftValue": "={{ $json.validation.is_valid }}",
+                    "rightValue": "=false",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "false",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "e1708237-f70e-493d-bb7a-3fda45432279",
+                    "leftValue": "={{ $json.validation.should_rollback_to_integration }}",
+                    "rightValue": "=false",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "1cec8b3c-9bc0-4d19-9c4b-4eb81a26b541",
+                    "leftValue": "={{ $json.validation.should_promote_to_demo }}",
+                    "rightValue": "=",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "efddc207-8233-44fc-a3bd-27f3f27502c1",
+                    "leftValue": "={{ $json.validation.should_rollback_env_to_qa_completed }}",
+                    "rightValue": "=",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "a614483e-d683-4b09-9f2f-8e791fbf3c84",
+                    "leftValue": "={{ $json.validation.should_promote_to_prod }}",
+                    "rightValue": "=",
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true",
+                      "singleValue": true
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9925a969-3bec-4fc9-a84c-50180269b424",
+      "name": "Switch",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        1620,
+        300
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Get project and wp informations": {
+      "main": [
+        [
+          {
+            "node": "Parsing data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Rule informations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsing data": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rule informations": {
+      "main": [
+        [
+          {
+            "node": "GET activities",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "check conditions": {
+      "main": [
+        [
+          {
+            "node": "Switch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Status to rejected",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status to rejected": {
+      "main": [
+        [
+          {
+            "node": "Wait1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait1": {
+      "main": [
+        [
+          {
+            "node": "Commento di rifiuto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait2": {
+      "main": [
+        [
+          {
+            "node": "Passaggio Corretto INTEGRATION->TEST",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait3": {
+      "main": [
+        [
+          {
+            "node": "Commento di transizione corretta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Passaggio Corretto INTEGRATION->TEST": {
+      "main": [
+        [
+          {
+            "node": "Wait3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET last dev-tag image": {
+      "main": [
+        [
+          {
+            "node": "Estrazione latest dev tag",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Estrazione latest dev tag": {
+      "main": [
+        [
+          {
+            "node": "Patch TEST->INTEGRATION",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait4": {
+      "main": [
+        [
+          {
+            "node": "Rollback comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch TEST->INTEGRATION": {
+      "main": [
+        [
+          {
+            "node": "Wait4",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request2": {
+      "main": [
+        [
+          {
+            "node": "Wait5",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait5": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait6": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GET activities": {
+      "main": [
+        [
+          {
+            "node": "check conditions",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch": {
+      "main": [
+        [
+          {
+            "node": "Wait2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "GET last dev-tag image",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Promote target to demo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait6",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Promote target to prod",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "b7e9267a-4d76-482b-a239-40f599319366",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
+  },
+  "id": "6iJ5UU0ACrLn3u4H",
+  "tags": []
+}

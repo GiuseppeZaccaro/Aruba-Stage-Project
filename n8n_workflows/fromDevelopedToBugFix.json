@@ -1,0 +1,228 @@
+{
+  "name": "fromDevelopedToBugFix",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "developToBugFix",
+        "options": {}
+      },
+      "id": "6e213e5d-6e8a-4163-b330-11d672c72d75",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        640,
+        220
+      ],
+      "webhookId": "903ed344-1521-4018-9e9d-6f7d2f2de9ca"
+    },
+    {
+      "parameters": {
+        "url": "=http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/{{ $json.body.work_package_id }}/activities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Host",
+              "value": "openproject.localtest.me:8000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "0015eded-4869-4c73-96ba-0e83be568028",
+      "name": "Get status transition",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        860,
+        220
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst webhookData = $('Webhook').first().json.body;\n\nif (!items.length) {\n  return [{\n    json: {\n      ...webhookData,\n      should_patch: false,\n      reason: \"Nessun dato ricevuto dalle activities\"\n    }\n  }];\n}\n\nlet rawData = items[0].json.data || items[0].json;\nif (typeof rawData === 'string') {\n  try {\n    rawData = JSON.parse(rawData);\n  } catch (err) {\n    return [{\n      json: {\n        ...webhookData,\n        should_patch: false,\n        reason: \"Errore durante il parsing del JSON delle activities\"\n      }\n    }];\n  }\n}\n\nconst elements = rawData?._embedded?.elements || [];\nif (!elements.length) {\n  return [{\n    json: {\n      ...webhookData,\n      should_patch: false,\n      reason: \"Nessuna activity trovata nel work package\"\n    }\n  }];\n}\n\nconst latestActivity = elements.sort((a, b) => Number(b.id) - Number(a.id))[0];\n\nconst details = latestActivity.details || [];\nconst isTargetTransition = details.some(d => \n  /status changed from deployed to bug fix/i.test(d.raw || d.html || \"\")\n);\n\nreturn [{\n  json: {\n    ...webhookData,\n    activity_id: latestActivity.id,\n    should_patch: isTargetTransition,\n    reason: isTargetTransition \n      ? \"Transizione Deployed -> Bug Fix verificata con successo\" \n      : \"L'ultima activity non corrisponde alla transizione cercata\"\n  }\n}];"
+      },
+      "id": "c56da4fb-35ab-4a3d-a1bf-25c636c6030e",
+      "name": "Check status transition",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1080,
+        220
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "20f90650-6087-467e-bf0a-34a11c3d2572",
+      "name": "No Operation, do nothing",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "8a8ffe90-62e8-400b-b036-a6e8011f67d8",
+              "leftValue": "={{ $json.should_patch }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4144a263-f733-46c8-988c-8d5cf6e6f193",
+      "name": "Change flag developed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1300,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{\n  JSON.stringify({\n    \"event_type\": \"qa_bugfix_reset_flag\",\n    \"work_package_id\": $json.work_package_id,\n    \"lock_version\": Number($json.lock_version),\n    \"custom_field_value\": false\n  })\n}}",
+        "options": {}
+      },
+      "id": "ea033757-70e1-4aee-97ce-48b4e3c3a649",
+      "name": "Flag developed to false",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1540,
+        120
+      ]
+    }
+  ],
+  "pinData": {
+    "Webhook": [
+      {
+        "json": {
+          "headers": {
+            "host": "my-n8n.n8n.svc.cluster.local",
+            "user-agent": "Go-http-client/1.1",
+            "content-length": "97",
+            "content-type": "application/json",
+            "accept-encoding": "gzip"
+          },
+          "params": {},
+          "query": {},
+          "body": {
+            "work_package_id": "121",
+            "lock_version": "47",
+            "project_id": "8",
+            "actor_id": "6",
+            "actor_login": "QA1"
+          }
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Get status transition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get status transition": {
+      "main": [
+        [
+          {
+            "node": "Check status transition",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check status transition": {
+      "main": [
+        [
+          {
+            "node": "Change flag developed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Change flag developed?": {
+      "main": [
+        [
+          {
+            "node": "Flag developed to false",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Operation, do nothing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "36c647b4-553a-4636-8851-a5d406ad0df4",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
+  },
+  "id": "BxDSsjOHYfqiCIKE",
+  "tags": []
+}

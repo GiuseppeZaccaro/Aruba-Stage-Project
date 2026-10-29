@@ -1,0 +1,91 @@
+{
+  "name": "send-data-db",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "send-data-db",
+        "options": {}
+      },
+      "id": "f8fc7cf4-22b7-4a24-a6d0-610dcb6d38e2",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        640,
+        220
+      ],
+      "webhookId": "4ece2d5b-d7b0-489b-a88f-3c544b9de00b"
+    },
+    {
+      "parameters": {
+        "jsCode": "const allItems = typeof $input !== 'undefined' ? $input.all() : items;\n\nreturn allItems.map(item => {\n  let raw = item.json.body || item.json;\n\n  // Se Argo Events ha inviato un secondo livello \"body\"\n  if (raw && raw.body !== undefined) {\n    raw = raw.body;\n  }\n\n  // Se il body è una stringa serializzata, esegui il parsing JSON\n  let payload = raw;\n  if (typeof raw === 'string') {\n    try {\n      payload = JSON.parse(raw);\n    } catch (e) {\n      throw new Error(\"Impossibile effettuare il parse JSON del body: \" + e.message);\n    }\n  }\n\n  const wp = payload.work_package;\n  if (!wp) {\n    throw new Error(\"Proprietà work_package non trovata nel payload.\");\n  }\n\n  // Conversione timestamp ISO in formato MySQL DATETIME(3) (\"YYYY-MM-DD HH:MM:SS.mmm\")\n  const isoTime = wp.updatedAt || wp.createdAt;\n  const mysqlDateTime = isoTime\n    ? isoTime.replace('T', ' ').replace('Z', '').split('+')[0]\n    : null;\n\n  // Escape di sicurezza degli apici singoli per la query SQL\n  const escapeSql = (str) => (str ? String(str).replace(/'/g, \"''\") : '');\n\n  // ambiente target del wp (customField1), null se non ancora valorizzato\n  const targetEnv = wp._links?.customField1?.title || null;\n\n  return {\n    json: {\n      wp_id: wp.id,\n      wp_subject: escapeSql(wp.subject || 'Senza Titolo'),\n      project_name: escapeSql(wp._embedded?.project?.name || 'Progetto Sconosciuto'),\n      status: escapeSql(wp._embedded?.status?.name || 'Unknown'),\n      target_env: targetEnv ? escapeSql(targetEnv) : null,  \n      entered_at: mysqlDateTime,\n      lock_version: wp.lockVersion ?? 0\n    }\n  };\n});"
+      },
+      "id": "9f6583df-798f-4a0b-903c-42ffffce54ee",
+      "name": "Estrazione campi di interesse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        820,
+        220
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO wp_status_events (\n    wp_id,\n    wp_subject,\n    project_name,\n    status,\n    target_env,\n    entered_at,\n    lock_version\n) VALUES (\n    {{ $json.wp_id }},\n    '{{ $json.wp_subject }}',\n    '{{ $json.project_name }}',\n    '{{ $json.status }}',\n    {{ $json.target_env ? \"'\" + $json.target_env + \"'\" : \"NULL\" }},\n    '{{ $json.entered_at }}',\n    {{ $json.lock_version }}\n)\nON DUPLICATE KEY UPDATE id = id;",
+        "options": {}
+      },
+      "id": "95974bc0-8c8c-408b-844d-ff551d84dc35",
+      "name": "MySQL",
+      "type": "n8n-nodes-base.mySql",
+      "typeVersion": 2.2,
+      "position": [
+        1040,
+        220
+      ],
+      "credentials": {
+        "mySql": {
+          "id": "QN0wllvoAUbN4CdK",
+          "name": "MySQL account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Estrazione campi di interesse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Estrazione campi di interesse": {
+      "main": [
+        [
+          {
+            "node": "MySQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "866ff491-9431-483f-9153-fc5b5c2bfa77",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
+  },
+  "id": "A3HhYv6bI2r63jXf",
+  "tags": []
+}

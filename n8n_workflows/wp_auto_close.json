@@ -1,0 +1,544 @@
+{
+  "name": "wp-auto-close",
+  "nodes": [
+    {
+      "parameters": {
+        "jsCode": "// Parsing difensivo del body del webhook (stesso schema di prima)\nreturn $input.all().map(item => {\n  let raw = item.json.body;\n  if (typeof raw?.body === 'string') raw = JSON.parse(raw.body);\n  else if (typeof raw === 'string') raw = JSON.parse(raw);\n  else if (raw?.body) raw = raw.body;\n\n  const wp = raw?.work_package || {};\n  return { json: { work_package_id: wp.id ?? null, webhook_wp: wp } };\n});"
+      },
+      "id": "d520eb30-dc95-41fb-9a61-20abefa5f272",
+      "name": "Parse webhook",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        900,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/{{ $('Parse webhook').first().json.work_package_id }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "Host",
+              "value": "openproject.localtest.me:8000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "40e4d3cd-4ba2-40b5-a7df-722eec9522b1",
+      "name": "Get WP fresh",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1120,
+        460
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "769c8c21-954a-4b05-b891-ee0628bdae73",
+              "leftValue": "={{ $json.wait_retag }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "8966ec0e-5a65-4d14-b207-9c025669fbc9",
+      "name": "Attesa retag?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "bde168f8-d374-4326-8670-91a528c0d6e4",
+              "leftValue": "={{ $json.retry_exhausted }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "724dcffc-45a6-4fd4-99fb-1fee8706f1f5",
+      "name": "Tentativi esauriti?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1800,
+        660
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 15
+      },
+      "id": "010ff2ff-f286-42bb-be51-b136a5bad139",
+      "name": "Wait retry",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2100,
+        760
+      ],
+      "webhookId": "9fb9925e-6f7c-4b66-80d7-08753cdec5c1"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"wp_auto_close_add_comment\",\n  \"work_package_id\": {{ $('Verifica ultimo stato del wp1').first().json.work_package_id }},\n  \"comment\": {{ JSON.stringify($('Verifica ultimo stato del wp1').first().json.close.comment) }}\n}",
+        "options": {}
+      },
+      "id": "8d4c405c-beb1-40ac-aa4d-43b061202825",
+      "name": "Commento chiusura annullata",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2100,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "auto-close",
+        "options": {}
+      },
+      "id": "16f012ff-1681-4c77-979c-9f24ba0c6dbb",
+      "name": "Webhook1",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        460,
+        460
+      ],
+      "webhookId": "0edd7343-5fb0-4612-a6c2-01529d797312"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Sequenza degli ambienti, dal primo all'ultimo. Il WP si chiude quando raggiunge\n// lo stato finale dell'ULTIMO ambiente presente nel progetto.\n// (PERFORMANCE viaggia insieme a TEST, quindi condivide il suo stato finale)\nconst PIPELINE = [\n  { envs: ['INTEGRATION'],            status: 'Ready to test', rule: 'integration' },\n  { envs: ['TEST', 'PERFORMANCE'],    status: 'QA Completed',  rule: 'test' },\n  { envs: ['DEMO'],                   status: 'DEMO deployed', rule: 'demo' },\n  { envs: ['PRODUZIONE'],             status: 'PROD Deployed', rule: 'prod' },\n];\n\nconst ENV_FIELD = 'customField11';\nconst TAG_FIELD = 'customField7';      // image tag del WP\nconst RETAG_PREFIX = 'prod-';          // il retag test -> prod e' completato quando il tag inizia cosi'\nconst MAX_RETRIES = 3;                 // nuovi controlli dopo il primo (solo regola test)\nconst PLACEHOLDER_ENVS = ['DA CONFIGURARE'];    // valore segnaposto del progetto template\nconst normalize = v => String(v ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');//pulisce le stringhe\nconst placeholderKeys = PLACEHOLDER_ENVS.map(normalize);\n\n// WP appena riletto da OpenProject (nodo \"Get WP fresh\"): stato, lockVersion e image tag sono attuali.\n// Il payload del webhook resta solo come ripiego per leggere gli ambienti del progetto.\nconst webhookWp = $('Parse webhook').first().json.webhook_wp || {};\nlet wp = $input.first().json;\nif (wp.data !== undefined) wp = wp.data;\nif (typeof wp === 'string') wp = JSON.parse(wp);\n\nconst projectOf = w => w?._embedded?.project || {};\nconst hasEnvField = p => p._links?.[ENV_FIELD] !== undefined || p[ENV_FIELD] !== undefined;\nconst project = hasEnvField(projectOf(wp)) ? projectOf(wp) : projectOf(webhookWp);\nconst status = wp._embedded?.status || {};\n\n//lettura e trasformazione degli ambienti di progetto in un insieme pulito di ambienti\nconst rawEnvs = project._links?.[ENV_FIELD] || project[ENV_FIELD] || [];\nconst envs = new Set(\n  (Array.isArray(rawEnvs) ? rawEnvs : [])\n    .map(e => (typeof e === 'object' && e !== null ? e.title : e))\n    .filter(Boolean)\n    .map(e => String(e).trim().toUpperCase())\n    .filter(e => !placeholderKeys.includes(normalize(e)))\n);\n\n// Ultimo step della sequenza che il progetto prevede\n//copio l'array perche' il .reverse() modifica quello originale\n//verifico quale ambiente e' quello finale del progetto\nconst lastStep = [...PIPELINE].reverse().find(step => step.envs.some(e => envs.has(e))) || null;\n\nconst currentStatus = String(status.name ?? wp._links?.status?.title ?? '').trim();\nconst environments = [...envs].join(', ');\nconst statusReached = lastStep !== null &&\n  currentStatus.toLowerCase() === lastStep.status.toLowerCase();\n\n// Solo per la regola \"test\": il WP si chiude dopo che il retag ha portato il tag a prod-*\nconst imageTag = String(wp[TAG_FIELD] ?? '').trim();\nconst retagDone = imageTag.toLowerCase().startsWith(RETAG_PREFIX);\nconst waitRetag = statusReached && lastStep.rule === 'test' && !retagDone;\n\n// $runIndex = numero di volte che questo nodo e' gia' stato eseguito (0 al primo passaggio)\nconst retriesDone = $runIndex;\nconst retryExhausted = waitRetag && retriesDone >= MAX_RETRIES;\n\nconst shouldClose = statusReached && !waitRetag;\n\nlet comment = '';\nif (shouldClose) {\n  comment = `**Chiusura automatica:** il Work Package ha raggiunto lo stato finale \\`${lastStep.status}\\`, ultimo passaggio previsto dagli ambienti del progetto (${environments}). Stato portato a \\`Closed\\` automaticamente via Argo Events.`;\n} else if (retryExhausted) {\n  comment = `**Chiusura automatica annullata:** l'image tag del Work Package (\\`${imageTag || 'vuoto'}\\`) non risulta aggiornato a \\`${RETAG_PREFIX}*\\` dopo ${MAX_RETRIES} nuovi controlli. Verificare la pipeline di retag e chiudere il Work Package manualmente.`;\n}\n\nreturn [{\n  json: {\n    work_package_id: wp.id ?? null,\n    lock_version: wp.lockVersion ?? 0,\n    project_id: project.id ?? null,\n    project_name: project.name ?? null,\n    current_status: currentStatus,\n    image_tag: imageTag,\n    wait_retag: waitRetag,\n    retries_done: retriesDone,\n    retry_exhausted: retryExhausted,\n    close: {\n      should_close: shouldClose,\n      rule: shouldClose ? lastStep.rule : 'none',   // integration | test | demo | prod | none\n      final_status: lastStep?.status ?? null,\n      environments,\n      comment\n    }\n  }\n}];"
+      },
+      "id": "39415454-b277-4b10-8b2f-de29b06c09eb",
+      "name": "Verifica ultimo stato del wp1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1340,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.close.rule }}",
+                    "rightValue": "integration",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "4ad12dca-0e45-4641-ae18-36648c15e386",
+                    "leftValue": "={{ $json.close.rule }}",
+                    "rightValue": "=test",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "4da781c9-eb4d-42e7-b124-4822abb8c7d9",
+                    "leftValue": "={{ $json.close.rule }}",
+                    "rightValue": "=demo",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "id": "62a6abbf-fb68-47a9-8a79-b82f90becb6e",
+                    "leftValue": "={{ $json.close.rule }}",
+                    "rightValue": "=prod",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "404c15cf-2f20-4fe1-b923-03e3db4d9144",
+      "name": "Switch1",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [
+        1800,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"wp_auto_close_patch\",\n  \"work_package_id\": {{ $('Verifica ultimo stato del wp1').first().json.work_package_id }},\n  \"lock_version\": {{ $('Verifica ultimo stato del wp1').first().json.lock_version }}\n}",
+        "options": {}
+      },
+      "id": "5785f400-907c-423c-a428-a1494aa3ae3d",
+      "name": "Patch to Closed1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2100,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "d63cd6fa-c023-4955-8d83-30cbaca1f05c",
+      "name": "Wait2",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        2320,
+        460
+      ],
+      "webhookId": "b34264a2-150f-469d-9af9-4b3a2f708ccf"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"event_type\": \"wp_auto_close_add_comment\",\n  \"work_package_id\": {{ $('Verifica ultimo stato del wp1').first().json.work_package_id }},\n  \"comment\": {{ JSON.stringify($('Verifica ultimo stato del wp1').first().json.close.comment) }}\n}",
+        "options": {}
+      },
+      "id": "5aef449b-bb8b-48e1-8595-840a56219b03",
+      "name": "Commento1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2540,
+        460
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 7
+      },
+      "id": "48be8d22-3cbd-43df-99e6-8c874c1e43c7",
+      "name": "Wait3",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        680,
+        460
+      ],
+      "webhookId": "8ff72111-523c-4a42-a6f5-2a1eae6b619c"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Parse webhook": {
+      "main": [
+        [
+          {
+            "node": "Get WP fresh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get WP fresh": {
+      "main": [
+        [
+          {
+            "node": "Verifica ultimo stato del wp1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attesa retag?": {
+      "main": [
+        [
+          {
+            "node": "Tentativi esauriti?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Switch1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tentativi esauriti?": {
+      "main": [
+        [
+          {
+            "node": "Commento chiusura annullata",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Wait retry",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait retry": {
+      "main": [
+        [
+          {
+            "node": "Get WP fresh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook1": {
+      "main": [
+        [
+          {
+            "node": "Wait3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verifica ultimo stato del wp1": {
+      "main": [
+        [
+          {
+            "node": "Attesa retag?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch1": {
+      "main": [
+        [
+          {
+            "node": "Patch to Closed1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Patch to Closed1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Patch to Closed1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Patch to Closed1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Patch to Closed1": {
+      "main": [
+        [
+          {
+            "node": "Wait2",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait2": {
+      "main": [
+        [
+          {
+            "node": "Commento1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait3": {
+      "main": [
+        [
+          {
+            "node": "Parse webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "adbbcdf3-e7ab-418f-885e-e577ddd62423",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
+  },
+  "id": "X4Pq9VxMnvXSoLTV",
+  "tags": []
+}

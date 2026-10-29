@@ -244,6 +244,10 @@ kubectl top pod <nome-pod> -n <namespace> --containers
   ```bash
   kubectl wait --for=condition=Ready nodes --all --timeout=60s
 
+- **Vedere la lista degli IP reali associati ad un Service**:
+  ```bash
+  kubectl get endpoints <nome-service>
+
 - **Visualizzare il corpo JSON ricevuto da Openproject**:
   ```bash
   kubectl -n argo-events logs -l sensor-name=<nome-sensor> -f

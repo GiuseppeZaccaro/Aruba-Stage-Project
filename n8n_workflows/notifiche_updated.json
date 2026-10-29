@@ -1,0 +1,310 @@
+{
+  "name": "notifiche-updated",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "notifiche-updated",
+        "options": {}
+      },
+      "id": "56a6ce31-679f-4b94-b01f-a3a3bda5d503",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [
+        580,
+        300
+      ],
+      "webhookId": "7598f43b-21b4-45da-aaa9-f8f6faeaffc4"
+    },
+    {
+      "parameters": {
+        "jsCode": "//parsing per avere un oggetto navigabile\nlet rawActivities = $input.first().json.data;\nlet activitiesData = typeof rawActivities === 'string' ? JSON.parse(rawActivities) : rawActivities;\n\n//estrazione array con delle activity usando l'operatore condizionale\nconst elements = activitiesData._embedded ? activitiesData._embedded.elements : [];\n\n//se non ci sono activity interrompe l'esecuzione del nodo\nif (elements.length === 0) {\n  return [];\n}\n\n//estrae l'ultima attività registrata (l'API di Op restituisce le activity in ordine cronologico crescente, quindi la più vecchia per prima e quindi l'ultima posizione dell'array è l'evento più recente))\nconst lastActivity = elements[elements.length - 1];\n\n//Parsing dei metadati del Work Package dal nodo Webhook e doppio controllo perchè l'oggetto potrebbe avere una proprietà body da parsare\nlet webhookRaw = $('Webhook').first().json.body;\nlet webhookData = webhookRaw;\nif (typeof webhookRaw === 'string') {\n  webhookData = JSON.parse(webhookRaw);\n} else if (webhookRaw && typeof webhookRaw.body === 'string') {\n  webhookData = JSON.parse(webhookRaw.body);\n}\n\n//estrazione dei campi dal wp\nconst wp = webhookData.work_package || {};\nconst actorName = (webhookData.actor && webhookData.actor.name) ? webhookData.actor.name : \"Sistema\";\nconst projectName = (wp._embedded && wp._embedded.project) ? wp._embedded.project.name : \"Aruba - Tirocinio\";\nconst currentStatus = (wp._embedded && wp._embedded.status) ? wp._embedded.status.name : \"N/D\";\n\n//Formattazione del campi modificati\n//details è l'array che Op fornisce dentro Activity, con un elemento per ogni singolo campo modificato in quell'aggiornamento\nlet formattedChanges = [];\nif (lastActivity.details && lastActivity.details.length > 0) {\n  for (const detail of lastActivity.details) {\n    // OpenProject fornisce già una stringa leggibile in 'raw'\n    if (detail.raw) {\n      formattedChanges.push(`• ${detail.raw}`);\n    }\n  }\n}\n\n//se non ci sono modifiche ai campi (l'evento è dovuto unicamente all'inserimento di un commento), interrompe l'esecuzione\nif (formattedChanges.length === 0) {\n  return [];\n}\n\n//se ci sono modifiche formattate le unisce in un'unica stringa multi riga\nconst changesText = formattedChanges.join(\"\\n\");\n\n//eventuale commento inserito\nconst commentRaw = (lastActivity.comment && lastActivity.comment.raw && lastActivity.comment.raw.trim().length > 0) \n  ? lastActivity.comment.raw.trim() \n  : null;\n\nreturn [{\n  json: {\n    event_type: \"wp_notification_enriched\",\n    work_package_id: wp.displayId || wp.id || \"N/D\",\n    subject: wp.subject || \"Senza Oggetto\",\n    project_name: projectName,\n    actor: actorName,\n    current_status: currentStatus,\n    changes: changesText,\n    comment: commentRaw || \"*Nessuna nota o commento aggiunto*\",\n    has_comment: commentRaw !== null,\n    is_bot: actorName === \"Automation Bot\"\n  }\n}];"
+      },
+      "id": "77ee34c6-263b-46c4-9a1b-0de25c130a13",
+      "name": "Parsing ed estrazione modifiche",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1240,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "842deaa1-4294-48e1-8372-7913ef4b1553",
+              "leftValue": "={{ (typeof $json.body.body === 'string' ? JSON.parse($json.body.body).action : ($json.body.action || '')).startsWith('work_package') }}",
+              "rightValue": "=",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9aefe0ff-aa5d-4d7d-acb8-c97cfd6602db",
+      "name": "If",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        780,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json}}",
+        "options": {}
+      },
+      "id": "215c85d8-a972-49c7-a349-7abdcda8b41d",
+      "name": "Sending wp updates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1460,
+        180
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://openproject.openproject.svc.cluster.local:8080/api/v3/projects/{{ typeof $('Webhook').first().json.body.body === 'string' ? JSON.parse($('Webhook').first().json.body.body).project.id : ($('Webhook').first().json.body.project ? $('Webhook').first().json.body.project.id : $('Webhook').first().json.body.id) }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Host",
+              "value": "openproject.localtest.me:8000"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "9c6619fd-98e7-4e4f-b956-59dfdc7b34a4",
+      "name": "Get project updates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1060,
+        400
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=http://openproject.openproject.svc.cluster.local:8080/api/v3/work_packages/{{ typeof $json.body.body === 'string' ? JSON.parse($json.body.body).work_package.id : $json.body.work_package.id }}/activities",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Host",
+              "value": "openproject.localtest.me:8000"
+            },
+            {
+              "name": "Accept",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "365aa7d2-af14-4b18-a8c1-ada645f9fd3a",
+      "name": "Get wp updates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1060,
+        180
+      ],
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "eTO3bOWddE1Gu9J1",
+          "name": "Openproject API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawData = $input.first().json;\nlet projectData = rawData;\n\nif (rawData.data) {\n  projectData = typeof rawData.data === 'string' ? JSON.parse(rawData.data) : rawData.data;\n} else if (typeof rawData === 'string') {\n  projectData = JSON.parse(rawData);\n}\n\n//Parsing dell'autore\nlet actorName = \"Sistema\";\ntry {\n  let webhookRaw = $('Webhook').first().json.body;\n  let webhookData = webhookRaw;\n  if (typeof webhookRaw === 'string') {\n    webhookData = JSON.parse(webhookRaw);\n  } else if (webhookRaw && typeof webhookRaw.body === 'string') {\n    webhookData = JSON.parse(webhookRaw.body);\n  }\n  if (webhookData.actor && webhookData.actor.name) {\n    actorName = webhookData.actor.name;\n  }\n} catch (e) {\n  // Se non reperibile, mantiene \"Sistema\"\n}\n\n// Estrazione e formattazione degli ambienti abilitati (customField11)\nlet environments = [];\nif (projectData._links && projectData._links.customField11) {\n  const cf = projectData._links.customField11;\n  //se il custom field è a selezione multipla invia un array, altrimenti un singolo oggetto\n  if (Array.isArray(cf)) {\n    environments = cf.map(e => `\\`${e.title}\\``);\n  } else if (cf.title) {\n    environments.push(`\\`${cf.title}\\``);\n  }\n}\n\n//se ci sono ambienti nell'array li unisce in un'unica stringa con la virgola\nconst envSummary = environments.length > 0 \n  ? environments.join(\", \") \n  : \"*Nessun ambiente specificato*\";\n\n//descrizione del progetto\nlet descriptionText = \"*Nessuna descrizione specificata*\";\nif (projectData.description && projectData.description.raw && projectData.description.raw.trim().length > 0) {\n  descriptionText = projectData.description.raw.trim();\n}\n\nreturn [{\n  json: {\n    event_type: \"project_notification_enriched\",\n    project_id: projectData.id,\n    project_name: projectData.name || \"Senza Nome\",\n    identifier: projectData.identifier || \"N/D\",\n    actor: actorName,\n    environments: envSummary,\n    description: descriptionText,\n    is_active: projectData.active !== undefined ? projectData.active : true\n  }\n}];"
+      },
+      "id": "5b964b81-b1ba-4547-a762-9f11ff20e713",
+      "name": "Parsing ed estrazione modifiche project",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1240,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://n8n-eventsource-eventsource-svc.argo-events.svc.cluster.local:12000/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "9977ba0d-844e-4987-92bc-9b612c218303",
+      "name": "Sending project updates",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1460,
+        400
+      ]
+    }
+  ],
+  "pinData": {
+    "Webhook": [
+      {
+        "json": {
+          "headers": {
+            "host": "my-n8n.n8n.svc.cluster.local",
+            "user-agent": "Go-http-client/1.1",
+            "content-length": "1918",
+            "content-type": "application/json",
+            "accept-encoding": "gzip"
+          },
+          "params": {},
+          "query": {},
+          "body": {
+            "body": "{\"action\":\"project:updated\",\"project\":{\"favorited\":false,\"_type\":\"Project\",\"id\":8,\"identifier\":\"aruba-tirocinio\",\"name\":\"Aruba - Tirocinio\",\"active\":true,\"public\":false,\"description\":{\"format\":\"markdown\",\"raw\":\"Event-driven architecture per tirocinio DevOps presso Aruba spa ed Experis\",\"html\":\"\\u003cp class=\\\"op-uc-p\\\"\\u003eEvent-driven architecture per tirocinio DevOps presso Aruba spa ed Experis\\u003c/p\\u003e\"},\"createdAt\":\"2026-09-10T07:26:22.770Z\",\"updatedAt\":\"2026-09-10T09:22:18.222Z\",\"statusExplanation\":{\"format\":\"markdown\",\"raw\":\"\",\"html\":\"\"},\"_links\":{\"self\":{\"href\":\"/api/v3/projects/8\",\"title\":\"Aruba - Tirocinio\"},\"createWorkPackage\":{\"href\":\"/api/v3/workspaces/8/work_packages/form\",\"method\":\"post\"},\"createWorkPackageImmediately\":{\"href\":\"/api/v3/workspaces/8/work_packages\",\"method\":\"post\"},\"workPackages\":{\"href\":\"/api/v3/workspaces/8/work_packages\"},\"storages\":[],\"categories\":{\"href\":\"/api/v3/workspaces/8/categories\"},\"versions\":{\"href\":\"/api/v3/workspaces/8/versions\"},\"memberships\":{\"href\":\"/api/v3/memberships?filters=%5B%7B%22project%22%3A%7B%22operator%22%3A%22%3D%22%2C%22values%22%3A%5B%228%22%5D%7D%7D%5D\"},\"types\":{\"href\":\"/api/v3/workspaces/8/types\"},\"update\":{\"href\":\"/api/v3/projects/8/form\",\"method\":\"post\"},\"updateImmediately\":{\"href\":\"/api/v3/projects/8\",\"method\":\"patch\"},\"delete\":{\"href\":\"/api/v3/projects/8\",\"method\":\"delete\"},\"schema\":{\"href\":\"/api/v3/workspaces/schema\"},\"status\":{\"href\":null},\"customField11\":[{\"title\":\"INTEGRATION\",\"href\":\"/api/v3/custom_options/14\"}],\"ancestors\":[],\"projectStorages\":{\"href\":\"/api/v3/project_storages?filters=%5B%7B%22projectId%22%3A%7B%22operator%22%3A%22%3D%22%2C%22values%22%3A%5B%228%22%5D%7D%7D%5D\"},\"parent\":{\"href\":null}}}}"
+          }
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsing ed estrazione modifiche": {
+      "main": [
+        [
+          {
+            "node": "Sending wp updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Get wp updates",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get project updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get wp updates": {
+      "main": [
+        [
+          {
+            "node": "Parsing ed estrazione modifiche",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get project updates": {
+      "main": [
+        [
+          {
+            "node": "Parsing ed estrazione modifiche project",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parsing ed estrazione modifiche project": {
+      "main": [
+        [
+          {
+            "node": "Sending project updates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "11122ed6-8d60-4958-8ed0-84494cb3d62e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
+  },
+  "id": "plPcOdivelip0ehh",
+  "tags": []
+}
