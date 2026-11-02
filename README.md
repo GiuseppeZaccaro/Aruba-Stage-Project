@@ -64,6 +64,26 @@ La traccia prevedeva Argo Events come unico punto di contatto con GitLab, Argo C
 - **Due soli EventSource**, uno per OpenProject e uno per n8n, e Sensor separati per responsabilità, organizzati per dominio in `apps/argo-events/sensor/`.
 - **Ambienti indipendenti.** Un progetto può prevedere un sottoinsieme degli ambienti `INTEGRATION`, `TEST`, `PERFORMANCE`, `DEMO`, `PRODUZIONE`, e le transizioni e i ruoli coinvolti si adattano di conseguenza.
 
+### Argo Events
+
+![Componenti di Argo Events](docs/img/argo-events-architecture.png)
+
+**Argo Events** è un framework event-driven nativo per Kubernetes: ascolta eventi provenienti da sorgenti diverse (webhook, code di messaggi, storage, ecc.) e li usa per attivare azioni, senza bisogno di codice di integrazione. Lo schema mostra come è organizzato, e il suo funzionamento si basa su tre risorse personalizzate (Custom Resource), ciascuna gestita da un proprio controller che ne crea il deployment corrispondente:
+
+- **EventSource**: si mette in ascolto delle sorgenti esterne (nel nostro caso i webhook di OpenProject e di n8n) e scrive gli eventi ricevuti sull'EventBus.
+- **EventBus**: è il canale di trasporto, basato su NATS (JetStream), che disaccoppia chi produce gli eventi da chi li consuma e ne garantisce la consegna.
+- **Sensor**: legge gli eventi dall'EventBus, applica filtri e dipendenze e quando le condizioni sono soddisfatte, esegue i **trigger**: chiamate HTTP, risorse Kubernetes, notifiche e altre azioni.
+
+**Vantaggi per questa architettura**
+
+- **Disaccoppiamento**: OpenProject non conosce n8n né i canali di notifica. Emette un evento e sono i Sensor a decidere cosa avviare, quindi aggiungere o modificare un comportamento non richiede di toccare gli altri componenti.
+- **Atomicità dei passi**: ogni Sensor ha una responsabilità precisa ed è indipendente dagli altri. Questo rende possibile percorrere solo alcune parti del flusso di rilascio, come previsto dagli obiettivi del progetto.
+- **Parallelismo**: lo stesso evento può attivare più trigger contemporaneamente (ad esempio validazione in n8n e notifica su Discord) senza una pipeline lineare.
+- **Filtraggio degli eventi**: OpenProject emette `work_package:updated` per ogni modifica. I Sensor filtrano sullo stato corrente e scartano gli eventi non rilevanti, evitando esecuzioni inutili.
+- **Affidabilità**: l'EventBus persiste gli eventi, riducendo il rischio di perderli se un consumatore è temporaneamente non disponibile.
+- **Configurazione dichiarativa**: EventSource, EventBus e Sensor sono manifest YAML versionati nel repository, in linea con l'approccio Infrastructure as Code del progetto.
+- **Compatibilità con il vincolo di rete**: il cluster può solo iniziare comunicazioni verso l'esterno. Argo Events riceve i webhook all'interno del cluster e i trigger partono in uscita, quindi si integra senza richiedere callback in ingresso dalla rete aziendale.
+
 ## Flusso di rilascio
 
 Il flusso di riferimento che il sistema rende event-driven:
@@ -223,7 +243,8 @@ make status
 6. OpenProject, con il volume persistente di PostgreSQL;
 7. n8n, con i suoi volumi persistenti e PostgreSQL;
 8. EventBus, EventSource e Sensor;
-9. riepilogo di release, volumi e pod.
+9. Stack di monitoraggio (Grafana, MySQL e applicazione dello schema delle metriche);
+10. riepilogo di release, volumi e pod.
 
 I due comandi del passo 3 vanno lanciati quando OpenProject è pronto:
 
@@ -234,10 +255,6 @@ Dopo il bootstrap restano da fare a mano:
 
 1. importare i workflow di `n8n_workflows/` in n8n e configurare le credenziali (GitLab, OpenProject);
 2. configurare in OpenProject ruoli, workflow di stato, campi personalizzati e webhook (vedi sotto);
-3. installare MySQL e Grafana e applicare `apps/monitoring/schema.sql` al database delle metriche.
-
-<!-- TODO: MySQL e Grafana non sono ancora installati dal bootstrap né dal Makefile. Aggiungere i target o descrivere i comandi Helm. -->
-<!-- TODO: verificare deploy-app.sh, restore-state.sh e backup/ (usati da `make app` e `make restore`) e documentarli o rimuoverli dal Makefile. -->
 
 ### Comandi utili
 

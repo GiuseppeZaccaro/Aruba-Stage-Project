@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-
+# ferma l'esecuzione dello scirpt al primo comando errato per evitare instllazioni appese
 set -e
 set -o pipefail
 
@@ -7,64 +7,73 @@ set -o pipefail
 export CLUSTER_NAME="${CLUSTER_NAME:-tesi-cluster}"
 KIND_CONFIG="${KIND_CONFIG:-platform/kind/kind.yaml}"
 
-# Certificato Zscaler montato da kind.yaml (extraMounts) nei nodi
-ZSCALER_CERT="${ZSCALER_CERT:-/mnt/c/certificato/zscaler.cer}"
-
 # Namespaces
 NS_INGRESS="${NS_INGRESS:-ingress-nginx}"
 NS_OPENPROJECT="${NS_OPENPROJECT:-openproject}"
 NS_N8N="${NS_N8N:-n8n}"
 NS_ARGO_EVENTS="${NS_ARGO_EVENTS:-argo-events}"
+NS_MONITORING="${NS_MONITORING:-monitoring}"
 
 # Values Files
 VAL_INGRESS="${VAL_INGRESS:-apps/ingress-nginx/values.yaml}"
 VAL_OPENPROJECT="${VAL_OPENPROJECT:-apps/openproject/values.yaml}"
 VAL_N8N="${VAL_N8N:-apps/N8N/values.yaml}"
 VAL_ARGO_EVENTS="${VAL_ARGO_EVENTS:-apps/argo-events/values-secrets.yaml}"
+# ATTENZIONE: i nomi dei file in apps/monitoring/ vanno verificati
+VAL_GRAFANA="${VAL_GRAFANA:-apps/monitoring/grafana-values.yaml}"
+VAL_MYSQL="${VAL_MYSQL:-apps/monitoring/mysql-values.yaml}"
 
-# Chart e versioni (identici a quelli in uso nel cluster)
+# Chart e versioni (identici a quelli in uso nel cluster, come da README)
 CHART_INGRESS="ingress-nginx/ingress-nginx"
 CHART_OPENPROJECT="openproject/openproject"
 CHART_N8N="oci://8gears.container-registry.com/library/n8n"
 CHART_ARGO_EVENTS="argo/argo-events"
+CHART_GRAFANA="grafana/grafana"
+CHART_MYSQL="oci://registry-1.docker.io/bitnamicharts/mysql"
 
 VER_INGRESS="4.15.1"
 VER_OPENPROJECT="13.10.2"
 VER_N8N="0.23.0"
 VER_ARGO_EVENTS="2.4.23"
+VER_GRAFANA="10.5.15"
+VER_MYSQL="14.0.3"
 
-# Storage Manifests
+REL_GRAFANA="grafana"
+REL_MYSQL="mysql"
+
+# Storage Manifests (volumi persistenti: dipendono dalla macchina, quindi sono un layer opzionale)
+# Vengono applicati se il file esiste; con SKIP_STORAGE=true si saltano tutti e i volumi li gestisce chi esegue lo script
 STORAGE_OP="${STORAGE_OP:-apps/openproject/postgre-storage.yaml}"
 STORAGE_N8N_DATA="${STORAGE_N8N_DATA:-apps/N8N/persistence.yaml}"
 STORAGE_N8N_PG="${STORAGE_N8N_PG:-apps/N8N/postgre.yaml}"
+STORAGE_MONITORING="${STORAGE_MONITORING:-apps/monitoring/storage.yaml}"
+SCHEMA_SQL="${SCHEMA_SQL:-apps/monitoring/schema.sql}"
 
 # Argo Events Manifests
 DIR_ARGO_EVENTBUS="${DIR_ARGO_EVENTBUS:-apps/argo-events/eventbus}"
 DIR_ARGO_SOURCES="${DIR_ARGO_SOURCES:-apps/argo-events/eventsources}"
 DIR_ARGO_SENSORS="${DIR_ARGO_SENSORS:-apps/argo-events/sensor}"
-INGRESS_ARGO="${INGRESS_ARGO:-apps/argo-events/ingress.yaml}"
 
-# Persistenza dati host (WSL). DEVE coincidere con l'extraMount del worker in
-# kind.yaml (/home/zaccaro/tirocinio-data -> /data) e con gli hostPath dei PV:
-#   /data/openproject-postgresql, /data/n8n, /data/n8n-postgresql
-HOST_DATA_BASE="${HOST_DATA_BASE:-$HOME/tirocinio-data}"
-HOST_DATA_OP_PG="$HOST_DATA_BASE/openproject-postgresql"
-HOST_DATA_N8N_DATA="$HOST_DATA_BASE/n8n"
-HOST_DATA_N8N_PG="$HOST_DATA_BASE/n8n-postgresql"
+# Database delle metriche (MySQL)
+MYSQL_POD="${MYSQL_POD:-mysql-0}"
+MYSQL_DB="${MYSQL_DB:-metriche_db}"
 
-# UID:GID utenti container
-PG_UID_GID="1001:1001"
-N8N_UID_GID="1000:1000"
+# Script di preload delle immagini di un chart (argomenti: release, chart, file values; versione in CHART_VERSION)
+SCRIPT_PRELOAD="${SCRIPT_PRELOAD:-./preload_helm_images.sh}"
 
 # Flag
 FORCE_RECREATE="${FORCE_RECREATE:-false}"
 SKIP_PRELOAD="${SKIP_PRELOAD:-false}"
+SKIP_MONITORING="${SKIP_MONITORING:-false}"
+SKIP_STORAGE="${SKIP_STORAGE:-false}"
 
 # ================= FUNZIONI DI UTILITY =================
+# log, warn ed err stampano messaggi colorati
 log()  { echo -e "\n\033[1;36m==> $1\033[0m"; }
 warn() { echo -e "\033[1;33m[ATTENZIONE] $1\033[0m"; }
 err()  { echo -e "\033[1;31m[ERRORE] $1\033[0m" >&2; }
 
+# ferma lo script se un comando richiesto non c'è
 require_cmd() {
     if ! command -v "$1" >/dev/null 2>&1; then
         err "Comando richiesto non trovato nel PATH: $1"
@@ -72,6 +81,7 @@ require_cmd() {
     fi
 }
 
+# ferma lo script se un file non richiesto non c'è
 require_file() {
     if [ ! -f "$1" ]; then
         err "File richiesto non trovato: $1 ($2)"
@@ -79,22 +89,25 @@ require_file() {
     fi
 }
 
-# Estrae le immagini di un chart; segnala (senza interrompere) se il risultato e' vuoto
-chart_images() {
-    local label="$1"; shift
-    local out
-    out=$(helm template "$@" 2>/dev/null | grep -E '^\s*image:' | awk '{print $2}' | tr -d '"' | tr -d "'" || true)
-    if [ -z "$out" ]; then
-        warn "Nessuna immagine estratta dal chart '$label' (repo/rete non raggiungibili?)." >&2
+# Applica un manifest di storage in un namespace, se presente e se lo storage non e' escluso
+# Uso: apply_storage <namespace> <file>
+apply_storage() {
+    local ns="$1" file="$2"
+    if [ "$SKIP_STORAGE" = "true" ]; then
+        warn "Salto $file (SKIP_STORAGE=true): i volumi persistenti vanno forniti separatamente."
+    elif [ ! -f "$file" ]; then
+        warn "Manifest di storage non trovato: $file (salto)."
+    else
+        kubectl apply -n "$ns" -f "$file"
     fi
-    echo "$out"
 }
 
-# chown con fallback a sudo (le cartelle hostPath devono appartenere all'UID del container)
-fix_owner() {
-    local owner="$1" dir="$2"
-    chown "$owner" "$dir" 2>/dev/null || sudo chown "$owner" "$dir" || \
-        warn "chown $owner su $dir fallito: il pod potrebbe non riuscire a scrivere."
+# Esegue il client mysql dentro il pod come root.
+# La password e' letta da MYSQL_ROOT_PASSWORD oppure, con il chart Bitnami, dal file MYSQL_ROOT_PASSWORD_FILE.
+# Uso: mysql_exec [argomenti di mysql...]   (lo stdin viene inoltrato al client)
+mysql_exec() {
+    kubectl exec -i -n "$NS_MONITORING" "$MYSQL_POD" -- sh -c \
+        'P="$MYSQL_ROOT_PASSWORD"; [ -z "$P" ] && P=$(cat "$MYSQL_ROOT_PASSWORD_FILE"); exec mysql -uroot -p"$P" "$@"' sh "$@"
 }
 
 # ================= 1. VERIFICA PREREQUISITI =================
@@ -105,11 +118,20 @@ require_cmd kubectl
 require_cmd helm
 
 require_file "$KIND_CONFIG"      "configurazione Kind"
-require_file "$ZSCALER_CERT"     "CA Zscaler montata nei nodi da kind.yaml"
 require_file "$VAL_INGRESS"      "values ingress-nginx"
 require_file "$VAL_OPENPROJECT"  "values OpenProject"
 require_file "$VAL_N8N"          "values n8n"
 require_file "$VAL_ARGO_EVENTS"  "values Argo Events con i Secret (non versionato?)"
+
+if [ "$SKIP_PRELOAD" != "true" ]; then
+    require_file "$SCRIPT_PRELOAD"   "script di preload delle immagini dei chart"
+fi
+
+if [ "$SKIP_MONITORING" != "true" ]; then
+    require_file "$VAL_GRAFANA"  "values Grafana"
+    require_file "$VAL_MYSQL"    "values MySQL"
+    require_file "$SCHEMA_SQL"   "schema del database delle metriche"
+fi
 
 # ================= 2. CREAZIONE CLUSTER KIND =================
 log "2. Verifica e creazione cluster Kind '$CLUSTER_NAME'"
@@ -129,19 +151,55 @@ if kind get clusters 2>/dev/null | grep -qx "$CLUSTER_NAME"; then
     fi
 fi
 
-# Le cartelle hostPath devono esistere PRIMA della creazione del cluster (extraMounts)
-mkdir -p "$HOST_DATA_OP_PG" "$HOST_DATA_N8N_DATA" "$HOST_DATA_N8N_PG"
-fix_owner "$PG_UID_GID"  "$HOST_DATA_OP_PG"
-fix_owner "$N8N_UID_GID" "$HOST_DATA_N8N_DATA"
-fix_owner "$PG_UID_GID"  "$HOST_DATA_N8N_PG"
-
+# Eventuali extraMounts e CA aziendali sono definiti in KIND_CONFIG: le cartelle host
+# da montare vanno create prima di lanciare lo script, secondo la propria configurazione
 kind create cluster --name "$CLUSTER_NAME" --config "$KIND_CONFIG"
 
 log "Attesa stato Ready dei nodi Kind..."
 kubectl wait --for=condition=Ready nodes --all --timeout=120s
 
-# ================= 3. PRELOAD IMMAGINI (Zscaler-proof) =================
-log "3. Rilevamento e iniezione immagini nei nodi Kind (bypass Zscaler)"
+# ================= 3. PRELOAD IMMAGINI (utile dietro proxy che intercettano il TLS) =================
+log "3. Preload delle immagini nei nodi Kind"
+
+# Importa nei nodi un'immagine singola, non derivata da un chart: pull sull'host, save su file e import in containerd
+# Uso: preload_image <immagine>
+preload_image() {
+    local img="$1" full tar size node
+    if [[ "$img" != *"/"* ]]; then
+        full="docker.io/$img"
+    else
+        full="$img"
+    fi
+
+    # i riferimenti con digest sono gestiti dallo script dei chart: qui non sono previsti
+    if [[ "$full" == *"@sha256:"* ]]; then
+        warn "Immagine con digest non gestita da preload_image: $full (salto)."
+        return 0
+    fi
+
+    # Il pull avviene solo se l'immagine non e' gia' presente sull'host
+    if ! docker image inspect "$full" >/dev/null 2>&1; then
+        echo "--> Pulling (linux/amd64): $full"
+        docker pull --platform linux/amd64 "$full"
+    fi
+
+    tar=$(mktemp --suffix=.tar)
+    docker save "$full" -o "$tar"
+
+    size=$(stat -c%s "$tar" 2>/dev/null || stat -f%z "$tar")
+    if [ "$size" -lt 1000 ]; then
+        err "'docker save' vuoto per $full ($size byte). Interrompo."
+        rm -f "$tar"
+        exit 1
+    fi
+
+    for node in $NODES; do
+        echo "--> Import in containerd ($node): $full"
+        docker exec -i "$node" ctr --namespace=k8s.io images import - < "$tar"
+    done
+
+    rm -f "$tar"
+}
 
 if [ "$SKIP_PRELOAD" = "true" ]; then
     warn "Salto il pre-caricamento delle immagini (SKIP_PRELOAD=true)."
@@ -149,35 +207,8 @@ else
     helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx >/dev/null 2>&1 || true
     helm repo add openproject https://charts.openproject.org >/dev/null 2>&1 || true
     helm repo add argo https://argoproj.github.io/argo-helm >/dev/null 2>&1 || true
+    helm repo add grafana https://grafana.github.io/helm-charts >/dev/null 2>&1 || true
     helm repo update >/dev/null 2>&1 || true
-
-    log "Scansione immagini dai template Helm..."
-    HELM_IMAGES="$(
-        chart_images ingress-nginx ingress-nginx "$CHART_INGRESS"       --version "$VER_INGRESS"     -f "$VAL_INGRESS"
-        chart_images openproject   openproject   "$CHART_OPENPROJECT"   --version "$VER_OPENPROJECT" -f "$VAL_OPENPROJECT"
-        chart_images n8n           my-n8n        "$CHART_N8N"           --version "$VER_N8N"         -f "$VAL_N8N"
-        chart_images argo-events   argo-events   "$CHART_ARGO_EVENTS"   --version "$VER_ARGO_EVENTS" -f "$VAL_ARGO_EVENTS"
-    )"
-
-    log "Scansione immagini dai manifest YAML locali (kind.yaml escluso)..."
-    MANIFEST_IMAGES=$(grep -rhE '^\s*image:' --exclude=kind.yaml apps/ platform/ 2>/dev/null \
-        | awk '{print $2}' | tr -d '"' | tr -d "'" || true)
-
-    # Immagini runtime generate da Argo Events / NATS JetStream + rete di sicurezza
-    RUNTIME_EXTRA_IMAGES="
-nats:2.10.10
-nats:2.10.29
-natsio/nats-server-config-reloader:0.14.0
-natsio/prometheus-nats-exporter:0.14.0
-ghcr.io/jkroepke/kube-webhook-certgen:1.8.5
-badouralix/curl-jq:latest
-curlimages/curl:latest
-busybox:latest
-n8nio/n8n:1.33.1
-"
-
-    ALL_IMAGES=$(echo -e "${HELM_IMAGES}\n${MANIFEST_IMAGES}\n${RUNTIME_EXTRA_IMAGES}" | \
-        sed '/^$/d' | sort -u)
 
     NODES=$(docker ps --filter "label=io.x-k8s.kind.cluster=$CLUSTER_NAME" --format "{{.Names}}")
     if [ -z "$NODES" ]; then
@@ -185,57 +216,35 @@ n8nio/n8n:1.33.1
         exit 1
     fi
 
-    for IMG in $ALL_IMAGES; do
-        if [[ "$IMG" != *"/"* ]] || [[ "$IMG" == "postgres"* ]] || [[ "$IMG" == "memcached"* ]] || [[ "$IMG" == "nats"* ]] || [[ "$IMG" == "busybox"* ]] || [[ "$IMG" == "nginx"* ]]; then
-            FULL_IMG="docker.io/$IMG"
-        else
-            FULL_IMG="$IMG"
-        fi
+    # 3.1 Immagini dei chart: lo script le estrae con 'helm template', le scarica e le importa in ogni nodo
+    # (CLUSTER_NAME e' esportato in cima allo script; la versione del chart passa da CHART_VERSION)
+    log "3.1 Immagini dei chart Helm..."
+    CHART_VERSION="$VER_INGRESS"     bash "$SCRIPT_PRELOAD" ingress-nginx "$CHART_INGRESS"     "$VAL_INGRESS"
+    CHART_VERSION="$VER_OPENPROJECT" bash "$SCRIPT_PRELOAD" openproject   "$CHART_OPENPROJECT" "$VAL_OPENPROJECT"
+    CHART_VERSION="$VER_N8N"         bash "$SCRIPT_PRELOAD" my-n8n        "$CHART_N8N"         "$VAL_N8N"
+    CHART_VERSION="$VER_ARGO_EVENTS" bash "$SCRIPT_PRELOAD" argo-events   "$CHART_ARGO_EVENTS" "$VAL_ARGO_EVENTS"
+    if [ "$SKIP_MONITORING" != "true" ]; then
+        CHART_VERSION="$VER_GRAFANA" bash "$SCRIPT_PRELOAD" "$REL_GRAFANA" "$CHART_GRAFANA" "$VAL_GRAFANA"
+        CHART_VERSION="$VER_MYSQL"   bash "$SCRIPT_PRELOAD" "$REL_MYSQL"   "$CHART_MYSQL"   "$VAL_MYSQL"
+    fi
 
-        HAS_DIGEST=false
-        if [[ "$FULL_IMG" == *:*@sha256:* ]]; then
-            HAS_DIGEST=true
-            DIGEST="${FULL_IMG##*@sha256:}"
-            TAG_ONLY="${FULL_IMG%@sha256:*}"
-            REPO="${TAG_ONLY%:*}"
-            PULL_REF="${REPO}@sha256:${DIGEST}"
-        else
-            PULL_REF="$FULL_IMG"
-            TAG_ONLY="$FULL_IMG"
-        fi
+    # 3.2 Immagini che non compaiono nei chart: manifest YAML locali e pod creati a runtime da Argo Events
+    log "3.2 Immagini dei manifest locali e dell'EventBus..."
+    MANIFEST_IMAGES=$(grep -rhE '^\s*image:' --exclude=kind.yaml apps/ platform/ 2>/dev/null \
+        | awk '{print $2}' | tr -d '"' | tr -d "'" || true)
 
-        # Il pull avviene solo se l'immagine non e' gia' presente sull'host
-        if ! docker image inspect "$TAG_ONLY" >/dev/null 2>&1 && ! docker image inspect "$PULL_REF" >/dev/null 2>&1; then
-            echo "--> Pulling (linux/amd64): $PULL_REF"
-            docker pull --platform linux/amd64 "$PULL_REF"
-        fi
+    # NATS JetStream dell'EventBus: Argo Events crea questi pod a runtime, quindi non sono in nessun template
+    EVENTBUS_IMAGES="
+nats:2.10.10
+natsio/nats-server-config-reloader:0.14.0
+natsio/prometheus-nats-exporter:0.14.0
+"
 
-        if [ "$HAS_DIGEST" = true ]; then
-            docker tag "$PULL_REF" "$TAG_ONLY" >/dev/null 2>&1 || true
-        fi
-
-        TMP_TAR=$(mktemp --suffix=.tar)
-        docker save "$TAG_ONLY" -o "$TMP_TAR"
-
-        TAR_SIZE=$(stat -c%s "$TMP_TAR" 2>/dev/null || stat -f%z "$TMP_TAR")
-        if [ "$TAR_SIZE" -lt 1000 ]; then
-            err "'docker save' vuoto per $TAG_ONLY ($TAR_SIZE byte). Interrompo."
-            rm -f "$TMP_TAR"
-            exit 1
-        fi
-
-        for NODE in $NODES; do
-            echo "--> Import in containerd ($NODE): $TAG_ONLY"
-            docker exec -i "$NODE" ctr --namespace=k8s.io images import - < "$TMP_TAR"
-
-            if [ "$HAS_DIGEST" = true ]; then
-                docker exec -i "$NODE" ctr --namespace=k8s.io images tag "$TAG_ONLY" "$FULL_IMG" >/dev/null 2>&1 || true
-                docker exec -i "$NODE" ctr --namespace=k8s.io images tag "$TAG_ONLY" "${REPO}@sha256:${DIGEST}" >/dev/null 2>&1 || true
-            fi
-        done
-
-        rm -f "$TMP_TAR"
+    EXTRA_IMAGES=$(echo -e "${MANIFEST_IMAGES}\n${EVENTBUS_IMAGES}" | sed '/^$/d' | sort -u)
+    for IMG in $EXTRA_IMAGES; do
+        preload_image "$IMG"
     done
+
     log "Preload completato. Tutte le immagini sono disponibili localmente in containerd."
 fi
 
@@ -243,7 +252,7 @@ fi
 log "4. Creazione namespace e installazione Ingress-Nginx"
 
 # I namespace esistono prima di qualsiasi release: values-secrets.yaml crea Secret
-# anche in n8n/openproject, quindi devono esserci prima dell'installazione di Argo Events.
+# anche in n8n, quindi devono esserci prima dell'installazione di Argo Events.
 for NS in "$NS_OPENPROJECT" "$NS_N8N" "$NS_ARGO_EVENTS"; do
     kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
 done
@@ -275,38 +284,22 @@ kubectl wait --namespace "$NS_ARGO_EVENTS" \
     --timeout=120s
 
 # ================= 6. OPENPROJECT: STORAGE & RELEASE =================
-log "6. Setup OpenProject (Persistent Volume e Helm Release)"
+log "6. Setup OpenProject (volume persistente di PostgreSQL e Helm Release)"
 
-require_file "$STORAGE_OP" "manifest storage OpenProject"
-kubectl apply -n "$NS_OPENPROJECT" -f "$STORAGE_OP"
-log "Attesa binding PVC OpenProject..."
-kubectl wait --for=jsonpath='{.status.phase}'=Bound \
-    pvc/data-openproject-postgresql -n "$NS_OPENPROJECT" --timeout=30s
+apply_storage "$NS_OPENPROJECT" "$STORAGE_OP"
 
+# --timeout alto: il chart include il job di seed del database
 helm upgrade --install openproject "$CHART_OPENPROJECT" \
     --version "$VER_OPENPROJECT" \
     --namespace "$NS_OPENPROJECT" \
+    --timeout 20m \
     -f "$VAL_OPENPROJECT"
 
 # ================= 7. N8N: STORAGE & RELEASE =================
-log "7. Setup n8n (Storage e Helm Release my-n8n)"
+log "7. Setup n8n (volumi persistenti, PostgreSQL e Helm Release my-n8n)"
 
-require_file "$STORAGE_N8N_DATA" "manifest storage n8n"
-require_file "$STORAGE_N8N_PG"   "manifest PostgreSQL n8n (include n8n-postgresql-credentials)"
-kubectl apply -n "$NS_N8N" -f "$STORAGE_N8N_DATA"
-kubectl apply -n "$NS_N8N" -f "$STORAGE_N8N_PG"
-
-log "Attesa binding PVC per n8n e n8n-postgresql..."
-kubectl wait --for=jsonpath='{.status.phase}'=Bound \
-    pvc/data-n8n -n "$NS_N8N" --timeout=30s
-kubectl wait --for=jsonpath='{.status.phase}'=Bound \
-    pvc/data-n8n-postgresql -n "$NS_N8N" --timeout=30s
-
-# Il Secret gitlab-api-token (letto da extraEnvSecrets) e' creato allo step 5
-if ! kubectl get secret gitlab-api-token -n "$NS_N8N" >/dev/null 2>&1; then
-    err "Secret 'gitlab-api-token' assente nel namespace '$NS_N8N': verifica namespace e nome in $VAL_ARGO_EVENTS"
-    exit 1
-fi
+apply_storage "$NS_N8N" "$STORAGE_N8N_DATA"
+apply_storage "$NS_N8N" "$STORAGE_N8N_PG"
 
 helm upgrade --install my-n8n "$CHART_N8N" \
     --version "$VER_N8N" \
@@ -314,7 +307,7 @@ helm upgrade --install my-n8n "$CHART_N8N" \
     -f "$VAL_N8N"
 
 # ================= 8. RISORSE EVENT-DRIVEN (CRDs) =================
-log "8. Distribuzione EventBus, EventSources, Sensors e Ingress"
+log "8. Distribuzione EventBus, EventSources e Sensors"
 
 # 8.1 EventBus (NATS JetStream)
 if [ -d "$DIR_ARGO_EVENTBUS" ]; then
@@ -334,20 +327,48 @@ if [ -d "$DIR_ARGO_SOURCES" ]; then
     kubectl apply -n "$NS_ARGO_EVENTS" -R -f "$DIR_ARGO_SOURCES"
 fi
 
-# 8.3 Sensors (ricorsione sulle sottocartelle)
+# 8.3 Sensors (ricorsione sulle sottocartelle per dominio)
 if [ -d "$DIR_ARGO_SENSORS" ]; then
     log "Applicazione ricorsiva dei Sensors..."
     kubectl apply -n "$NS_ARGO_EVENTS" -R -f "$DIR_ARGO_SENSORS"
 fi
 
-# 8.4 Ingress Argo Events
-if [ -f "$INGRESS_ARGO" ]; then
-    log "Applicazione Ingress per Argo Events..."
-    kubectl apply -n "$NS_ARGO_EVENTS" -f "$INGRESS_ARGO"
+# ================= 9. MONITORING: GRAFANA E MYSQL =================
+if [ "$SKIP_MONITORING" = "true" ]; then
+    warn "Salto lo stack di monitoring (SKIP_MONITORING=true)."
+else
+    log "9. Setup monitoring (Grafana, MySQL e schema delle metriche)"
+
+    # 9.1 Namespace
+    kubectl create namespace "$NS_MONITORING" --dry-run=client -o yaml | kubectl apply -f -
+
+    # 9.2 Grafana
+    helm upgrade --install "$REL_GRAFANA" "$CHART_GRAFANA" \
+        --version "$VER_GRAFANA" \
+        --namespace "$NS_MONITORING" \
+        --timeout 10m \
+        -f "$VAL_GRAFANA"
+
+    # 9.3 MySQL: storage (opzionale) e release
+    apply_storage "$NS_MONITORING" "$STORAGE_MONITORING"
+
+    helm upgrade --install "$REL_MYSQL" "$CHART_MYSQL" \
+        --version "$VER_MYSQL" \
+        --namespace "$NS_MONITORING" \
+        --timeout 10m \
+        -f "$VAL_MYSQL"
+
+    log "Attesa che MySQL sia Ready..."
+    kubectl rollout status statefulset/"$REL_MYSQL" -n "$NS_MONITORING" --timeout=300s
+
+    # 9.4 Database delle metriche (tabella wp_status_events e viste v_wp_clean_events, v_wp_time_in_state)
+    log "Creazione del database '$MYSQL_DB' e applicazione di $SCHEMA_SQL..."
+    mysql_exec -e "CREATE DATABASE IF NOT EXISTS $MYSQL_DB"
+    mysql_exec "$MYSQL_DB" < "$SCHEMA_SQL"
 fi
 
-# ================= 9. STATO FINALE DEL SISTEMA =================
-log "9. Riepilogo Stato del Cluster"
+# ================= 10. STATO FINALE DEL SISTEMA =================
+log "10. Riepilogo Stato del Cluster"
 
 echo "=== HELM RELEASES ==="
 helm list -A
@@ -357,9 +378,14 @@ kubectl get pv,pvc -A
 
 echo -e "\n=== ARGO EVENTS (EVENTBUS, EVENTSOURCES, SENSORS) ==="
 kubectl get eventbus,eventsource,sensor -n "$NS_ARGO_EVENTS"
-echo "Sensor attesi: 19 - trovati: $(kubectl get sensor -n "$NS_ARGO_EVENTS" --no-headers 2>/dev/null | wc -l)"
 
 echo -e "\n=== STATO POD COMPLESSIVO ==="
 kubectl get pods -A -o wide
 
 log "Bootstrap completato con successo! L'architettura è pronta ed operativa."
+
+echo -e "\nPassi manuali rimasti (quando OpenProject è pronto):"
+echo "  1. make azzerare-ritardo-op"
+echo "  2. make sblocco-protezione-SSRF-op"
+echo "  3. importare i workflow di n8n_workflows/ in n8n e configurare le credenziali (GitLab, OpenProject)"
+echo "  4. configurare in OpenProject ruoli, workflow di stato, campi personalizzati e webhook"
