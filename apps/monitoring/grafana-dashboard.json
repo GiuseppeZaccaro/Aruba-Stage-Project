@@ -1,0 +1,1464 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "target": {
+          "limit": 100,
+          "matchAny": false,
+          "tags": [],
+          "type": "dashboard"
+        },
+        "type": "dashboard"
+      },
+      {
+        "datasource": {
+          "type": "mysql",
+          "uid": "P211906C1C32DB77E"
+        },
+        "enable": true,
+        "filter": {
+          "exclude": false,
+          "ids": [
+            6
+          ]
+        },
+        "hide": false,
+        "iconColor": "red",
+        "name": "Anomalia Ripristino (> 2.5 min)",
+        "target": {
+          "dataset": "metriche_db",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH qa_failures AS (\r\n  SELECT\r\n    wp_id, wp_subject, project_name,\r\n    state_entered_at AS failed_at\r\n  FROM v_wp_time_in_state\r\n  WHERE REPLACE(UPPER(TRIM(status)), '-', ' ') = 'BUG FIX'\r\n    AND project_name IN (${Project:sqlstring})\r\n    AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring})\r\n),\r\nqa_rec AS (\r\n  SELECT\r\n    f.wp_id, f.wp_subject, f.project_name, f.failed_at, 'QA' AS domain,\r\n    (SELECT MIN(s.state_entered_at)\r\n       FROM v_wp_time_in_state s\r\n      WHERE s.wp_id = f.wp_id\r\n        AND REPLACE(UPPER(TRIM(s.status)), '-', ' ') = 'QA COMPLETED'\r\n        AND s.state_entered_at > f.failed_at) AS recovered_at\r\n  FROM qa_failures f\r\n),\r\n\r\npo_failures AS (\r\n  SELECT\r\n    wp_id, wp_subject, project_name,\r\n    state_entered_at AS failed_at,\r\n    CASE REPLACE(UPPER(TRIM(status)), '-', ' ')\r\n      WHEN 'DEMO DEPLOY FAILED' THEN 'DEMO DEPLOYED'\r\n      WHEN 'PROD DEPLOY FAILED' THEN 'PROD DEPLOYED'\r\n    END AS target_status\r\n  FROM v_wp_time_in_state\r\n  WHERE REPLACE(UPPER(TRIM(status)), '-', ' ') IN ('DEMO DEPLOY FAILED', 'PROD DEPLOY FAILED')\r\n    AND project_name IN (${Project:sqlstring})\r\n    AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring})\r\n),\r\npo_rec AS (\r\n  SELECT\r\n    f.wp_id, f.wp_subject, f.project_name, f.failed_at, 'PO' AS domain,\r\n    (SELECT MIN(s.state_entered_at)\r\n       FROM v_wp_time_in_state s\r\n      WHERE s.wp_id = f.wp_id\r\n        AND REPLACE(UPPER(TRIM(s.status)), '-', ' ') = f.target_status\r\n        AND s.state_entered_at > f.failed_at) AS recovered_at\r\n  FROM po_failures f\r\n),\r\n\r\nall_outliers AS (\r\n  SELECT\r\n    wp_id, wp_subject, project_name, domain, failed_at, recovered_at,\r\n    TIMESTAMPDIFF(MICROSECOND, failed_at, recovered_at) / 1000000.0 AS duration_seconds\r\n  FROM qa_rec\r\n  WHERE recovered_at IS NOT NULL\r\n    AND (TIMESTAMPDIFF(MICROSECOND, failed_at, recovered_at) / 1000000.0) > 150\r\n\r\n  UNION ALL\r\n\r\n  SELECT\r\n    wp_id, wp_subject, project_name, domain, failed_at, recovered_at,\r\n    TIMESTAMPDIFF(MICROSECOND, failed_at, recovered_at) / 1000000.0 AS duration_seconds\r\n  FROM po_rec\r\n  WHERE recovered_at IS NOT NULL\r\n    AND (TIMESTAMPDIFF(MICROSECOND, failed_at, recovered_at) / 1000000.0) > 150\r\n)\r\n\r\nSELECT\r\n  failed_at AS time,\r\n  CONCAT(\r\n    'Ripristino critico ', domain, ' (', ROUND(duration_seconds), 's / ', ROUND(duration_seconds / 60, 1), ' min)\\n',\r\n    'Causa probabile: necessarie build multiple o tempo prolungato per individuare la causa del problema.\\n',\r\n    'Work Package: #', wp_id, ' ', wp_subject\r\n  ) AS text,\r\n  CONCAT(domain, ', anomalia, >2.5m') AS tags\r\nFROM all_outliers\r\nWHERE $__timeFilter(recovered_at)\r\nORDER BY failed_at ASC;",
+          "refId": "Anno",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      }
+    ]
+  },
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": 0,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "mysql",
+        "uid": "P211906C1C32DB77E"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "axisPlacement": "auto",
+            "fillOpacity": 70,
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineWidth": 1,
+            "spanNulls": false
+          },
+          "mappings": [
+            {
+              "options": {
+                " ": {
+                  "color": "transparent",
+                  "index": 17
+                },
+                "Bug fix": {
+                  "color": "dark-blue",
+                  "index": 7
+                },
+                "Confirmed": {
+                  "color": "orange",
+                  "index": 1
+                },
+                "DEMO deployed": {
+                  "color": "semi-dark-green",
+                  "index": 14
+                },
+                "Demo deploy failed": {
+                  "color": "#8408ff",
+                  "index": 15
+                },
+                "Deploy failed": {
+                  "color": "purple",
+                  "index": 6
+                },
+                "Deployed": {
+                  "color": "green",
+                  "index": 5
+                },
+                "Deploying demo": {
+                  "color": "super-light-blue",
+                  "index": 11
+                },
+                "Deploying prod": {
+                  "color": "#a7000045",
+                  "index": 12
+                },
+                "In progress": {
+                  "color": "yellow",
+                  "index": 2
+                },
+                "In testing": {
+                  "color": "#503321",
+                  "index": 4
+                },
+                "New": {
+                  "color": "red",
+                  "index": 0
+                },
+                "PROD Deployed": {
+                  "color": "#06ffc930",
+                  "index": 13
+                },
+                "Prod deploy failed": {
+                  "color": "super-light-blue",
+                  "index": 16
+                },
+                "QA Completed": {
+                  "color": "dark-purple",
+                  "index": 8
+                },
+                "Ready for DEMO": {
+                  "color": "#1cfff1",
+                  "index": 9
+                },
+                "Ready for prod": {
+                  "color": "#9dff57",
+                  "index": 10
+                },
+                "Ready to test": {
+                  "color": "#cfa496",
+                  "index": 3
+                }
+              },
+              "type": "value"
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 1,
+      "options": {
+        "alignValue": "center",
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "mergeValues": true,
+        "rowHeight": 0.9,
+        "showValue": "auto",
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "dataset": "metriche_db",
+          "datasource": {
+            "type": "mysql",
+            "uid": "P211906C1C32DB77E"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n    state_entered_at AS time,\r\n    CONCAT('{ \"', CONCAT('#', wp_id, ' ', wp_subject), '\": \"', status, '\" }') AS json\r\nFROM v_wp_time_in_state\r\nWHERE project_name IN (${Project:sqlstring})\r\n\r\n  -- Evento iniziato prima della fine della finestra\r\n  AND state_entered_at <= FROM_UNIXTIME($__to/1000)\r\n  -- L'evento è rilevante per la finestra se:\r\n  AND (\r\n      -- a) È uno stato passato che si è chiuso dentro o dopo l'inizio finestra\r\n      state_exited_at >= FROM_UNIXTIME($__from/1000)\r\n      -- b) OPPURE è un ticket aperto (non chiuso) ancora in corso\r\n      OR (state_exited_at IS NULL AND status NOT IN ('Closed'))\r\n      -- c) OPPURE è uno stato finale caduto all'interno della finestra corrente\r\n      OR (status IN ('Closed') AND state_entered_at >= FROM_UNIXTIME($__from/1000))\r\n  )\r\n\r\nUNION ALL\r\n\r\n-- Spegnimento (15 sec): SOLO per gli stati terminali\r\nSELECT\r\n    DATE_ADD(state_entered_at, INTERVAL 15 SECOND) AS time,\r\n    CONCAT('{ \"', CONCAT('#', wp_id, ' ', wp_subject), '\": \" \" }') AS json\r\nFROM v_wp_time_in_state\r\nWHERE project_name IN (${Project:sqlstring})\r\n  AND duration_seconds IS NULL\r\n  AND status IN ('Closed')\r\n  AND state_entered_at <= FROM_UNIXTIME($__to/1000)\r\n  AND state_entered_at >= FROM_UNIXTIME($__from/1000)\r\n\r\nORDER BY time ASC;",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Ticket state life cycle",
+      "transformations": [
+        {
+          "id": "extractFields",
+          "options": {
+            "delimiter": ",",
+            "format": "kvp",
+            "keepTime": true,
+            "replace": true,
+            "source": "json"
+          }
+        }
+      ],
+      "type": "state-timeline"
+    },
+    {
+      "datasource": {
+        "type": "mysql",
+        "uid": "P211906C1C32DB77E"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            }
+          },
+          "mappings": [],
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Totale"
+            },
+            "properties": [
+              {
+                "id": "custom.hideFrom",
+                "value": {
+                  "legend": false,
+                  "tooltip": false,
+                  "viz": true
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sviluppatore"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "QA"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 6,
+        "x": 0,
+        "y": 7
+      },
+      "id": 3,
+      "options": {
+        "displayLabels": [
+          "value",
+          "name"
+        ],
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "values": [
+            "value"
+          ]
+        },
+        "pieType": "donut",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "sort": "desc",
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "dataset": "metriche_db",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  ROUND(COALESCE(SUM(CASE WHEN role = 'Sviluppatore' THEN duration_seconds END), 0), 3) AS Sviluppatore,\r\n  ROUND(COALESCE(SUM(CASE WHEN role = 'QA'           THEN duration_seconds END), 0), 3) AS QA,\r\n  ROUND(COALESCE(SUM(CASE WHEN role = 'PO'           THEN duration_seconds END), 0), 3) AS PO,\r\n  ROUND(COALESCE(SUM(duration_seconds), 0), 3)                                          AS Totale\r\nFROM v_wp_time_in_state\r\nWHERE project_name IN (${Project:sqlstring})\r\n  AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring})\r\n  AND duration_seconds IS NOT NULL",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Tempo totale tickets",
+      "type": "piechart"
+    },
+    {
+      "datasource": {
+        "type": "mysql",
+        "uid": "P211906C1C32DB77E"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "lineWidth": 1,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "fieldMinMax": false,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Sviluppatore"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "QA"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PO"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 12,
+        "w": 6,
+        "x": 6,
+        "y": 7
+      },
+      "id": 2,
+      "options": {
+        "barRadius": 0,
+        "barWidth": 0.97,
+        "fullHighlight": false,
+        "groupWidth": 0.7,
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "orientation": "vertical",
+        "showValue": "auto",
+        "stacking": "none",
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "single",
+          "sort": "none"
+        },
+        "xField": "work_package",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "dataset": "metriche_db",
+          "datasource": {
+            "type": "mysql",
+            "uid": "P211906C1C32DB77E"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n    CONCAT('#', wp_id, ' ', wp_subject) AS work_package,\r\n    ROUND(SUM(CASE WHEN role = 'Sviluppatore' THEN duration_seconds ELSE 0 END), 1) AS `Sviluppatore`,\r\n    ROUND(SUM(CASE WHEN role = 'QA' THEN duration_seconds ELSE 0 END), 1) AS `QA`,\r\n    ROUND(SUM(CASE WHEN role = 'PO' THEN duration_seconds ELSE 0 END), 1) AS `PO`\r\nFROM v_wp_time_in_state\r\nWHERE project_name IN (${Project:sqlstring}) AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring}) AND duration_seconds IS NOT NULL AND $__timeFilter(state_entered_at)\r\nGROUP BY wp_id, wp_subject\r\nORDER BY wp_id;",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Tempo singolo ruolo",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "mysql",
+        "uid": "P211906C1C32DB77E"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "axisSoftMin": 0,
+            "fillOpacity": 80,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "lineWidth": 1,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "decimals": 0,
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Chiusi"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Aperti"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 9,
+        "x": 12,
+        "y": 7
+      },
+      "id": 4,
+      "options": {
+        "barRadius": 0,
+        "barWidth": 0.5,
+        "fullHighlight": false,
+        "groupWidth": 0.6,
+        "legend": {
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "orientation": "vertical",
+        "showValue": "never",
+        "stacking": "none",
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "multi",
+          "sort": "none"
+        },
+        "xField": "categoria",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "dataset": "metriche_db",
+          "datasource": {
+            "type": "mysql",
+            "uid": "P211906C1C32DB77E"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH last_ev AS (\r\n  SELECT\r\n    wp_id,\r\n    status,\r\n    ROW_NUMBER() OVER (PARTITION BY wp_id ORDER BY entered_at DESC, id DESC) AS rn\r\n  FROM v_wp_clean_events\r\n  WHERE project_name IN (${Project:sqlstring})\r\n    AND entered_at >= $__timeFrom()\r\n    AND entered_at <= $__timeTo()\r\n)\r\nSELECT\r\n  'Ticket' AS categoria,\r\n  COALESCE(SUM(UPPER(status) =  'CLOSED'), 0) AS Chiusi,\r\n  COALESCE(SUM(UPPER(status) <> 'CLOSED'), 0) AS Aperti\r\nFROM last_ev\r\nWHERE rn = 1;",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Ticket chiusi-aperti",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "datasource",
+        "uid": "-- Dashboard --"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "options": {
+                "match": "null",
+                "result": {
+                  "color": "orange",
+                  "index": 0,
+                  "text": "Nessun errore - non ci sono episodi"
+                }
+              },
+              "type": "special"
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "QA"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PO"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 3,
+        "x": 21,
+        "y": 7
+      },
+      "id": 7,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "mean"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "-- Dashboard --"
+          },
+          "panelId": 6,
+          "refId": "A"
+        }
+      ],
+      "title": "Tempo medio ripristino QA",
+      "transformations": [
+        {
+          "id": "filterByRefId",
+          "options": {
+            "include": "/^(?:C)$/"
+          }
+        }
+      ],
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "mysql",
+        "uid": "P211906C1C32DB77E"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "QA Falliti"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "QA Riusciti"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PO Riusciti"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "green",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Demo Falliti"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Prod Falliti"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "red",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 9,
+        "x": 12,
+        "y": 13
+      },
+      "id": 5,
+      "options": {
+        "displayMode": "gradient",
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": false
+        },
+        "maxVizHeight": 300,
+        "minVizHeight": 16,
+        "minVizWidth": 8,
+        "namePlacement": "auto",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": true
+        },
+        "showUnfilled": true,
+        "sizing": "auto",
+        "valueMode": "color"
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "dataset": "metriche_db",
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  COUNT(CASE WHEN role = 'QA' AND UPPER(status) LIKE '%DEPLOYED'      THEN id END) AS `QA Riusciti`,\r\n  COUNT(CASE WHEN role = 'QA' AND UPPER(status) LIKE '%DEPLOY FAILED' THEN id END) AS `QA Falliti`\r\nFROM v_wp_time_in_state\r\nWHERE (UPPER(status) LIKE '%DEPLOYED' OR UPPER(status) LIKE '%DEPLOY FAILED')\r\n  AND project_name IN (${Project:sqlstring})\r\n  AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring})\r\n  AND $__timeFilter(state_entered_at)",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        },
+        {
+          "dataset": "metriche_db",
+          "datasource": {
+            "type": "mysql",
+            "uid": "P211906C1C32DB77E"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  COUNT(CASE WHEN role = 'PO' AND UPPER(status) LIKE '%DEMO DEPLOYED'      THEN id END) AS `Demo Riusciti`,\r\n  COUNT(CASE WHEN role = 'PO' AND UPPER(status) LIKE '%DEMO-DEPLOY-FAILED' THEN id END) AS `Demo Falliti`\r\nFROM v_wp_time_in_state\r\nWHERE (UPPER(status) LIKE '%DEMO DEPLOYED' OR UPPER(status) LIKE '%DEMO-DEPLOY-FAILED')\r\n  AND project_name IN (${Project:sqlstring})\r\n  AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring})\r\n  AND $__timeFilter(state_entered_at)",
+          "refId": "B",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        },
+        {
+          "dataset": "metriche_db",
+          "datasource": {
+            "type": "mysql",
+            "uid": "P211906C1C32DB77E"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "SELECT\r\n  COUNT(CASE WHEN role = 'PO' AND UPPER(status) LIKE '%PROD DEPLOYED'      THEN id END) AS `Prod Riusciti`,\r\n  COUNT(CASE WHEN role = 'PO' AND UPPER(status) LIKE '%PROD-DEPLOY-FAILED' THEN id END) AS `Prod Falliti`\r\nFROM v_wp_time_in_state\r\nWHERE (UPPER(status) LIKE '%PROD DEPLOYED' OR UPPER(status) LIKE '%PROD-DEPLOY-FAILED')\r\n  AND project_name IN (${Project:sqlstring})\r\n  AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring})\r\n  AND $__timeFilter(state_entered_at)",
+          "refId": "C",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Deploy",
+      "type": "bargauge"
+    },
+    {
+      "datasource": {
+        "type": "datasource",
+        "uid": "-- Dashboard --"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [
+            {
+              "options": {
+                "match": "null",
+                "result": {
+                  "color": "blue",
+                  "index": 0,
+                  "text": "Nessun errore - non ci sono episodi"
+                }
+              },
+              "type": "special"
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "QA"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "PO"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 3,
+        "x": 21,
+        "y": 13
+      },
+      "id": 8,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "horizontal",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "mean"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "datasource": {
+            "type": "datasource",
+            "uid": "-- Dashboard --"
+          },
+          "panelId": 6,
+          "refId": "A"
+        }
+      ],
+      "title": "Tempo medio ripristino PO",
+      "transformations": [
+        {
+          "id": "filterByRefId",
+          "options": {
+            "include": "/^(?:D)$/"
+          }
+        }
+      ],
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "mysql",
+        "uid": "P211906C1C32DB77E"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "fixedColor": "blue",
+            "mode": "fixed"
+          },
+          "custom": {
+            "axisBorderShow": true,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "barWidthFactor": 0.5,
+            "drawStyle": "bars",
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineStyle": {
+              "fill": "solid"
+            },
+            "lineWidth": 10,
+            "pointSize": 10,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "always",
+            "showValues": true,
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "displayName": "${__field.name} · ${__field.labels.wp} · ${__field.labels.project}",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": 0
+              }
+            ]
+          },
+          "unit": "s"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "A"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "orange",
+                  "mode": "fixed"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "B"
+            },
+            "properties": [
+              {
+                "id": "color",
+                "value": {
+                  "fixedColor": "blue",
+                  "mode": "fixed"
+                }
+              },
+              {
+                "id": "displayName",
+                "value": "${__field.name} · ${__field.labels.wp} · ${__field.labels.project} · ${__field.labels.env}"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "C"
+            },
+            "properties": [
+              {
+                "id": "custom.hideFrom",
+                "value": {
+                  "legend": true,
+                  "tooltip": true,
+                  "viz": true
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byFrameRefID",
+              "options": "D"
+            },
+            "properties": [
+              {
+                "id": "custom.hideFrom",
+                "value": {
+                  "legend": true,
+                  "tooltip": true,
+                  "viz": true
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 19
+      },
+      "id": 6,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "table",
+          "placement": "right",
+          "showLegend": true
+        },
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "12.3.1",
+      "targets": [
+        {
+          "dataset": "metriche_db",
+          "datasource": {
+            "type": "mysql",
+            "uid": "P211906C1C32DB77E"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "WITH failures AS (\n  SELECT\n    wp_id, wp_subject, project_name,\n    state_entered_at AS failed_at\n  FROM v_wp_time_in_state\n  WHERE REPLACE(UPPER(TRIM(status)), '-', ' ') = 'BUG FIX'\n    AND project_name IN (${Project:sqlstring})\n    AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring})\n),\nrec AS (\n  SELECT\n    f.wp_id, f.wp_subject, f.project_name, f.failed_at,\n    (SELECT MIN(s.state_entered_at)\n       FROM v_wp_time_in_state s\n      WHERE s.wp_id = f.wp_id\n        AND REPLACE(UPPER(TRIM(s.status)), '-', ' ') = 'QA COMPLETED'\n        AND s.state_entered_at > f.failed_at) AS recovered_at\n  FROM failures f\n)\nSELECT\n  failed_at AS time,\n  CAST(TIMESTAMPDIFF(MICROSECOND, failed_at, recovered_at) / 1000000.0 AS DOUBLE) AS QA,\n  CONCAT('#', wp_id, ' ', wp_subject) AS wp,\n  project_name AS project\nFROM rec\nWHERE recovered_at IS NOT NULL\n  AND $__timeFilter(recovered_at)\nORDER BY failed_at",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        },
+        {
+          "dataset": "metriche_db",
+          "datasource": {
+            "type": "mysql",
+            "uid": "P211906C1C32DB77E"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "WITH failures AS (\n  SELECT\n    wp_id, wp_subject, project_name,\n    state_entered_at AS failed_at,\n    target_env AS env,\n    CASE REPLACE(UPPER(TRIM(status)), '-', ' ')\n      WHEN 'DEMO DEPLOY FAILED' THEN 'DEMO DEPLOYED'\n      WHEN 'PROD DEPLOY FAILED' THEN 'PROD DEPLOYED'\n    END AS target_status\n  FROM v_wp_time_in_state\n  WHERE REPLACE(UPPER(TRIM(status)), '-', ' ') IN ('DEMO DEPLOY FAILED', 'PROD DEPLOY FAILED')\n    AND project_name IN (${Project:sqlstring})\n    AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring})\n),\nrec AS (\n  SELECT\n    f.wp_id, f.wp_subject, f.project_name, f.failed_at, f.env,\n    (SELECT MIN(s.state_entered_at)\n       FROM v_wp_time_in_state s\n      WHERE s.wp_id = f.wp_id\n        AND REPLACE(UPPER(TRIM(s.status)), '-', ' ') = f.target_status\n        AND s.state_entered_at > f.failed_at) AS recovered_at\n  FROM failures f\n)\nSELECT\n  failed_at AS time,\n  CAST(TIMESTAMPDIFF(MICROSECOND, failed_at, recovered_at) / 1000000.0 AS DOUBLE) AS PO,\n  CONCAT('#', wp_id, ' ', wp_subject) AS wp,\n  project_name AS project,\n  env\nFROM rec\nWHERE recovered_at IS NOT NULL\n  AND $__timeFilter(recovered_at)\nORDER BY failed_at",
+          "refId": "B",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        },
+        {
+          "dataset": "metriche_db",
+          "datasource": {
+            "type": "mysql",
+            "uid": "P211906C1C32DB77E"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "WITH failures AS (\n  SELECT\n    wp_id, wp_subject, project_name,\n    state_entered_at AS failed_at\n  FROM v_wp_time_in_state\n  WHERE REPLACE(UPPER(TRIM(status)), '-', ' ') = 'BUG FIX'\n    AND project_name IN (${Project:sqlstring})\n    AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring})\n),\nrec AS (\n  SELECT\n    f.wp_id, f.wp_subject, f.project_name, f.failed_at,\n    (SELECT MIN(s.state_entered_at)\n       FROM v_wp_time_in_state s\n      WHERE s.wp_id = f.wp_id\n        AND REPLACE(UPPER(TRIM(s.status)), '-', ' ') = 'QA COMPLETED'\n        AND s.state_entered_at > f.failed_at) AS recovered_at\n  FROM failures f\n)\nSELECT\n  recovered_at AS time,\n  CAST(TIMESTAMPDIFF(MICROSECOND, failed_at, recovered_at) / 1000000.0 AS DOUBLE) AS QA\nFROM rec\nWHERE recovered_at IS NOT NULL\n  AND $__timeFilter(recovered_at)\nORDER BY recovered_at",
+          "refId": "C",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        },
+        {
+          "dataset": "metriche_db",
+          "datasource": {
+            "type": "mysql",
+            "uid": "P211906C1C32DB77E"
+          },
+          "editorMode": "code",
+          "format": "time_series",
+          "hide": false,
+          "rawQuery": true,
+          "rawSql": "WITH failures AS (\n  SELECT\n    wp_id, wp_subject, project_name,\n    state_entered_at AS failed_at,\n    CASE REPLACE(UPPER(TRIM(status)), '-', ' ')\n      WHEN 'DEMO DEPLOY FAILED' THEN 'DEMO DEPLOYED'\n      WHEN 'PROD DEPLOY FAILED' THEN 'PROD DEPLOYED'\n    END AS target_status\n  FROM v_wp_time_in_state\n  WHERE REPLACE(UPPER(TRIM(status)), '-', ' ') IN ('DEMO DEPLOY FAILED', 'PROD DEPLOY FAILED')\n    AND project_name IN (${Project:sqlstring})\n    AND CONCAT('#', wp_id, ' ', wp_subject) IN (${Ticket:sqlstring})\n),\nrec AS (\n  SELECT\n    f.wp_id, f.wp_subject, f.project_name, f.failed_at,\n    (SELECT MIN(s.state_entered_at)\n       FROM v_wp_time_in_state s\n      WHERE s.wp_id = f.wp_id\n        AND REPLACE(UPPER(TRIM(s.status)), '-', ' ') = f.target_status\n        AND s.state_entered_at > f.failed_at) AS recovered_at\n  FROM failures f\n)\nSELECT\n  recovered_at AS time,\n  CAST(TIMESTAMPDIFF(MICROSECOND, failed_at, recovered_at) / 1000000.0 AS DOUBLE) AS PO\nFROM rec\nWHERE recovered_at IS NOT NULL\n  AND $__timeFilter(recovered_at)\nORDER BY recovered_at",
+          "refId": "D",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Ripristino errore",
+      "type": "timeseries"
+    }
+  ],
+  "preload": false,
+  "schemaVersion": 42,
+  "tags": [],
+  "templating": {
+    "list": [
+      {
+        "current": {
+          "text": "TEST-PERF",
+          "value": "TEST-PERF"
+        },
+        "definition": "SELECT DISTINCT project_name FROM wp_status_events",
+        "description": "Nome progetto openproject",
+        "includeAll": true,
+        "label": "Project",
+        "name": "Project",
+        "options": [],
+        "query": "SELECT DISTINCT project_name FROM wp_status_events",
+        "refresh": 1,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      },
+      {
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        },
+        "definition": "SELECT DISTINCT CONCAT('#', wp_id, ' ', wp_subject) FROM wp_status_events WHERE project_name IN (${Project:sqlstring})",
+        "includeAll": true,
+        "name": "Ticket",
+        "options": [],
+        "query": "SELECT DISTINCT CONCAT('#', wp_id, ' ', wp_subject) FROM wp_status_events WHERE project_name IN (${Project:sqlstring})",
+        "refresh": 1,
+        "regex": "",
+        "type": "query"
+      }
+    ]
+  },
+  "time": {
+    "from": "2026-10-28T09:15:30.511Z",
+    "to": "2026-10-28T09:26:08.156Z"
+  },
+  "timepicker": {},
+  "timezone": "browser",
+  "title": "DORA METRICS",
+  "uid": "adjcr5f",
+  "version": 76
+}
