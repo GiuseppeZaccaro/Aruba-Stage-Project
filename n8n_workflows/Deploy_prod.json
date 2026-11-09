@@ -115,7 +115,7 @@
         },
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={\n  \"revision\": \"HEAD\",\n  \"prune\": false,\n  \"dryRun\": false\n}",
+        "jsonBody": "={\n  \"prune\": false,\n  \"dryRun\": false\n}",
         "options": {}
       },
       "id": "861176d0-452a-466f-bcfd-c525f20e3ff8",
@@ -520,7 +520,7 @@
   "settings": {
     "executionOrder": "v1"
   },
-  "versionId": "c87aa9ba-bb66-4cca-b7d3-cc3720db0ab6",
+  "versionId": "a4fc422d-6cff-4dca-abf8-55bf5b48429b",
   "meta": {
     "templateCredsSetupCompleted": true,
     "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
