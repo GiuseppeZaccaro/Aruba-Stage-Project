@@ -135,7 +135,7 @@
     },
     {
       "parameters": {
-        "amount": 30
+        "amount": 10
       },
       "id": "fd03f79c-e8d6-429f-99c3-2842670029f0",
       "name": "Wait",
