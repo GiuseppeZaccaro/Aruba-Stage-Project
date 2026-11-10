@@ -137,7 +137,7 @@
     },
     {
       "parameters": {
-        "amount": 10
+        "amount": 15
       },
       "id": "0e68586c-3bb1-4514-8e2e-a6d952be2499",
       "name": "Wait",
@@ -276,7 +276,7 @@
               }
             }
           ],
-          "combinator": "and"
+          "combinator": "or"
         },
         "options": {}
       },
@@ -665,7 +665,7 @@
   "settings": {
     "executionOrder": "v1"
   },
-  "versionId": "94c0502e-8477-4027-8295-6fa4ee02591c",
+  "versionId": "97c0c4f2-7a72-4ea3-9ab6-8f06121db84d",
   "meta": {
     "templateCredsSetupCompleted": true,
     "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
