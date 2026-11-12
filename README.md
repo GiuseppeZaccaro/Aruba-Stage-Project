@@ -32,11 +32,11 @@ Il sistema usa **OpenProject** come unica interfaccia (*single pane of glass*) p
 - **Single pane of glass**: l'intero ciclo di vita di un rilascio è gestito da OpenProject, che rispecchia lo stato del sistema e ne governa le transizioni con i relativi flussi.
 - **Pipeline event-driven**: al posto di una sequenza lineare di step consecutivi, ogni step è atomico e indipendente, quindi si possono percorrere solo alcune parti del flusso (ad esempio fermarsi in demo senza avere un ambiente di produzione).
 - **Orchestrazione su sistemi multipli**: una singola azione in OpenProject può avviare in parallelo attività su strumenti diversi (build, deploy, notifiche, raccolta di metriche DORA).
-- **Riproducibilità**: tutto ciò che serve per ricreare l'ambiente fuori dalla macchina di sviluppo è versionato in questo repository (Infrastructure as Code).
+- **Riproducibilità**: tutto ciò che serve per ricreare l'ambiente fuori dalla macchina di sviluppo è versionato in questo repository (Infrastructure as Code). L'unica parte manuale è la configurazione di OpenProject, documentata passo per passo in [`docs/openproject-setup.md`](docs/openproject-setup.md).
 
 ## Architettura
 
-Il cluster Kind gira in locale, mentre GitLab, Argo CD e i canali di notifica si trovano nella rete aziendale. Il cluster può quindi **solo iniziare le comunicazioni verso l'esterno (egress)** e nessun servizio esterno può chiamarlo in ingresso. Per questo l'architettura effettiva differisce da quella prevista dalla traccia di progetto.
+Il cluster Kind gira in locale, mentre GitLab e Argo CD si trovano nella rete aziendale. Il cluster può quindi **solo iniziare le comunicazioni verso l'esterno (egress)** e nessun servizio esterno può chiamarlo in ingresso. Per questo l'architettura effettiva differisce da quella prevista dalla traccia di progetto.
 
 ### Architettura effettiva
 
@@ -54,21 +54,21 @@ Dentro il cluster, sul nodo worker, girano OpenProject, Argo Events, n8n, MySQL 
 
 ![Architettura iniziale](docs/img/architettura-iniziale.png)
 
-La traccia prevedeva Argo Events come unico punto di contatto con GitLab, Argo CD e Discord. Con la comunicazione solo in uscita, questo non è realizzabile per i flussi di ritorno da GitLab e Argo CD, quindi la comunicazione con questi due sistemi è stata spostata su n8n.
+La traccia prevedeva Argo Events come unico punto di contatto con GitLab, Argo CD e Discord. Con la comunicazione solo in uscita, questo non è realizzabile per i flussi di ritorno da GitLab e Argo CD, quindi la comunicazione con questi due sistemi è stata spostata su n8n in quanto necessaria l'elaborazione di logica complessa di dati.
 
 **Principi di progetto**
 
 - **Argo Events è il punto di contatto per OpenProject e per le notifiche.** Gli eventi di OpenProject e n8n passano da qui, e i Sensor decidono quali azioni eseguire (aggiornare un work package, notificare).
 - **n8n valida, arricchisce e comunica con i sistemi esterni.** Controlla ruolo, assegnatario, transizione e ambiente, recupera i dati mancanti e restituisce l'esito ad Argo Events.
 - **Comunicazione solo via webhook.** Tutti i componenti si scambiano eventi con chiamate HTTP: OpenProject → Argo Events, Argo Events → n8n, n8n → Argo Events e n8n → sistemi esterni.
-- **Due soli EventSource**, uno per OpenProject e uno per n8n, e Sensor separati per responsabilità, organizzati per dominio in `apps/argo-events/sensor/`.
-- **Ambienti indipendenti.** Un progetto può prevedere un sottoinsieme degli ambienti `INTEGRATION`, `TEST`, `PERFORMANCE`, `DEMO`, `PRODUZIONE`, e le transizioni e i ruoli coinvolti si adattano di conseguenza.
+- **Due soli EventSource**, uno per OpenProject e uno per n8n e Sensor separati per responsabilità, organizzati per dominio in `apps/argo-events/sensor/`.
+- **Ambienti indipendenti.** Un progetto può prevedere un sottoinsieme degli ambienti `INTEGRATION`, `TEST`, `PERFORMANCE`, `DEMO`, `PRODUZIONE` e le transizioni e i ruoli coinvolti si adattano di conseguenza.
 
 ### Argo Events
 
 ![Componenti di Argo Events](docs/img/argo-events-architecture.png)
 
-**Argo Events** è un framework event-driven nativo per Kubernetes: ascolta eventi provenienti da sorgenti diverse (webhook, code di messaggi, storage, ecc.) e li usa per attivare azioni, senza bisogno di codice di integrazione. Lo schema mostra come è organizzato, e il suo funzionamento si basa su tre risorse personalizzate (Custom Resource), ciascuna gestita da un proprio controller che ne crea il deployment corrispondente:
+**Argo Events** è un framework event-driven nativo per Kubernetes: ascolta eventi provenienti da sorgenti diverse (webhook, code di messaggi, storage, ecc.) e li usa per attivare azioni, senza bisogno di codice di integrazione. Lo schema mostra come è organizzato e il suo funzionamento si basa su tre risorse personalizzate (Custom Resource), ciascuna gestita da un proprio controller che ne crea il deployment corrispondente:
 
 - **EventSource**: si mette in ascolto delle sorgenti esterne (nel nostro caso i webhook di OpenProject e di n8n) e scrive gli eventi ricevuti sull'EventBus.
 - **EventBus**: è il canale di trasporto, basato su NATS (JetStream), che disaccoppia chi produce gli eventi da chi li consuma e ne garantisce la consegna.
@@ -99,8 +99,7 @@ Il flusso di riferimento che il sistema rende event-driven:
 | 7 | Retag dell'immagine di test | GitLab |
 | 8 | Deploy su ambiente di demo | Argo CD |
 | 9 | Verifica ticket e approvazione per la produzione | OpenProject |
-| 10 | Retag dell'immagine di produzione | GitLab |
-| 11 | Deploy su ambiente di produzione | Argo CD |
+| 10 | Deploy su ambiente di produzione | Argo CD |
 
 Ogni passo è atomico: l'assenza di un ambiente non blocca il processo.
 
@@ -112,15 +111,17 @@ Ogni work package attraversa gli stati seguenti. Nello schema il ruolo di Produc
 
 | Fase | Stati | Chi agisce | Come avviene la transizione |
 |------|-------|------------|-----------------------------|
-| Sviluppo | `New` → `Confirmed` → `In progress` | Sviluppatore | Presa in carico manuale. Alla creazione del branch su GitLab il work package passa a `In progress`, e se la creazione fallisce torna a `Confirmed` |
+| Sviluppo | `New` → `Confirmed` → `In progress` | Sviluppatore | Presa in carico manuale. Alla creazione del branch su GitLab il work package passa a `In progress`, e se la creazione fallisce torna a `New` |
 | Build | `In progress` → `Ready to test` | Automatica | Alla build si verifica il tag dell'immagine: se non è corretto, si rifà la build |
-| Test | `Ready to test` → `In testing` → `Deployed` / `Deploy failed` | QA | Presa in carico manuale del QA, poi esito del deploy su Argo CD |
-| Bugfix | `Deployed` / `Deploy failed` → `Bug Fix` → `Ready to test` | Sviluppatore | Il fix riporta il work package al test |
-| Chiusura test | `Deployed` → `QA completed` | PO | Retag dell'immagine da test a produzione |
-| Demo (opzionale) | `Ready for DEMO` → `Deploying demo` → `Demo deployed` / `Demo deploy failed` | PO | Esito del deploy. In caso di errore si ritenta da `Ready for DEMO` |
-| Produzione | `Ready for PROD` → `Deploying prod` → `Prod deployed` / `Prod deploy failed` → `Closed` | PO | Esito del deploy. In caso di errore si ritenta da `Ready for PROD` |
+| Test | `Ready to test` → `In testing` → `Deployed` / `Deploy failed` | QA | Presa in carico manuale del QA, poi esito automatico del deploy su Argo CD |
+| Bugfix | `Deployed` / `Deploy failed` → `Bug Fix` → `Ready to test` | QA, Sviluppatore | Il QA porta il work package in `Bug Fix`. Dopo il fix, il work package torna a `Ready to test` |
+| Chiusura test | `Deployed` → `QA Completed` | QA | Chiusura manuale della sessione di test. Alla transizione parte il retag dell'immagine da test a produzione |
+| Demo (opzionale) | `Ready for DEMO` → `Deploying demo` → `DEMO deployed` / `Demo-deploy-failed` | PO | Il PO avvia il deploy, l'esito è automatico. In caso di errore si ritenta da `Ready for DEMO` |
+| Produzione | `Ready for prod` → `Deploying prod` → `PROD Deployed` / `Prod-deploy-failed` → `Closed` | PO | Il PO avvia il deploy, l'esito e la chiusura sono automatici. In caso di errore si ritenta da `Ready for prod` |
 
-Dopo `QA completed` il PO decide se passare dalla demo: in caso contrario si va direttamente a `Ready for PROD`.
+Dopo `QA Completed` il PO decide se passare dalla demo: in caso contrario si va direttamente a `Ready for prod`.
+
+Le transizioni **manuali** sono quelle consentite ai ruoli dai flussi di lavoro di OpenProject. Tutte le altre (creazione del branch, build, esito dei deploy, chiusura) sono eseguite automaticamente dall'utente tecnico **Automation Bot**, in risposta agli eventi.
 
 ## Componenti e versioni
 
@@ -141,7 +142,7 @@ Altri componenti:
 - **Argo Events EventBus**: JetStream 2.10.10.
 - **GitLab**: esterno al cluster (rete aziendale), usato per branch, build e tag delle immagini.
 - **Argo CD**: esterno al cluster (rete aziendale), gestisce i deploy applicativi.
-- **Discord / Webex**: canali di notifica (Discord come canale di test, Webex previsto in seguito).
+- **Discord**: canali di notifica (Discord come canale di test, Webex previsto in seguito).
 
 ## Struttura del repository
 
@@ -173,6 +174,7 @@ Altri componenti:
 │   └── monitoring/           # Grafana, MySQL, schema del DB, storage
 ├── n8n_workflows/            # Workflow n8n esportati in JSON
 └── docs/                     # Documentazione di progetto e di studio
+    ├── openproject-setup.md  # Configurazione manuale di OpenProject
     └── img/                  # Schemi di architettura e ciclo di vita
 ```
 
@@ -190,7 +192,12 @@ Configurazione del cluster Kind: un control-plane e un worker, con la CA Zscaler
 
 ### `docs/`
 
-Documentazione generica: `commands.md` e `ingress-controller.md` sono appunti di studio con comandi e concetti utili, mentre i documenti `.docx` e `.pdf` (proposta di tesi, stato dell'arte) sono la documentazione teorica del progetto.
+Documentazione di progetto:
+
+- `openproject-setup.md` è la procedura di **configurazione manuale di OpenProject** (stati, campi personalizzati, tipo `Rilascio`, ruoli, flussi di lavoro, webhook), da seguire per riprodurre il sistema;
+- `commands.md` e `ingress-controller.md` sono appunti di studio con comandi e concetti utili;
+- i documenti `.docx` e `.pdf` (proposta di tesi, stato dell'arte) sono la documentazione teorica del progetto;
+- `img/` contiene gli schemi di architettura e del ciclo di vita.
 
 ## Prerequisiti
 
@@ -211,7 +218,7 @@ Prima del bootstrap servono inoltre:
 - i privilegi `sudo`, usati per assegnare i permessi alle cartelle dei volumi persistenti;
 - il file `apps/argo-events/values-secrets.yaml` (vedi [Gestione dei secret](#gestione-dei-secret));
 - la CA aziendale Zscaler in formato PEM nel path indicato da `ZSCALER_CERT` in `bootstrap.sh` (di default `/mnt/c/certificato/zscaler.cer`);
-- la cartella dei dati sull'host (di default `~/tirocinio-data`, creata dal bootstrap), che deve coincidere con l'`extraMount` del worker in `platform/kind/kind.yaml`. Adatta in `kind.yaml` anche gli altri path che dipendono dalla tua macchina.
+- la cartella dei dati sull'host (di default `~/tirocinio-data`, creata dal bootstrap), che deve coincidere con l'`extraMount` del worker in `platform/kind/kind.yaml`. Adatta in `kind.yaml` anche gli altri path che dipendono dalla macchina.
 
 > **Rete aziendale:** dietro il proxy Zscaler il cluster non può scaricare le immagini. Il bootstrap le scarica sull'host e le importa nei nodi Kind, e la CA aziendale è montata nei nodi tramite `platform/kind/kind.yaml`.
 
@@ -225,7 +232,7 @@ cd gzaccaro-iac
 # 2. Creare cluster e architettura (equivale a ./bootstrap.sh)
 make platform
 
-# 3. Configurare OpenProject
+# 3. Impostazioni iniziali di OpenProject (quando è pronto)
 make azzerare-ritardo-op
 make sblocco-protezione-SSRF-op
 
@@ -253,8 +260,8 @@ I due comandi del passo 3 vanno lanciati quando OpenProject è pronto:
 
 Dopo il bootstrap restano da fare a mano:
 
-1. importare i workflow di `n8n_workflows/` in n8n e configurare le credenziali (GitLab, OpenProject);
-2. configurare in OpenProject ruoli, workflow di stato, campi personalizzati e webhook (vedi sotto);
+1. importare i workflow di `n8n_workflows/` in n8n e configurare le credenziali (GitLab, OpenProject, Argo CD);
+2. configurare OpenProject (stati, campi personalizzati, tipo `Rilascio`, ruoli, flussi di lavoro, webhook) seguendo la procedura in [`docs/openproject-setup.md`](docs/openproject-setup.md).
 
 ### Comandi utili
 
@@ -269,33 +276,40 @@ Dopo il bootstrap restano da fare a mano:
 
 ## Configurazione di OpenProject
 
-Esiste **un solo tipo di work package, `Rilascio`**, condiviso da tutti i ruoli, con un workflow di stati distinto per ciascun ruolo.
+La configurazione di OpenProject è **manuale**: la procedura completa, nell'ordine corretto, è in [`docs/openproject-setup.md`](docs/openproject-setup.md). Chi vuole riprodurre il sistema deve seguirla passo per passo, perché i workflow n8n e i Sensor fanno riferimento a ID e nomi che dipendono dalla sequenza di creazione. Qui sotto c'è un riepilogo.
+
+Esiste **un solo tipo di work package, `Rilascio`**, creato appositamente e condiviso da tutti i ruoli, con un workflow di stati distinto per ciascun ruolo.
+
+**Stati:** gli stati non presenti di default in OpenProject (ad esempio `Ready to test`, `Deployed`, `Bug Fix`, `QA Completed`, `Ready for DEMO`) vanno creati manualmente. L'elenco completo, con i nomi esatti, è nel documento di configurazione.
 
 **Ruoli:** ogni ruolo opera solo sugli ambienti assegnati.
 
-| Ruolo | Ambienti | Responsabilità | Stati principali |
-|-------|----------|----------------|------------------|
-| Sviluppatore | `INTEGRATION` | Sviluppo, senza potere decisionale | new, confirmed, in progress, developed, on hold, rejected |
-| QA | `TEST`, `PERFORMANCE` | Test del prodotto realizzato dallo Sviluppatore | new, ready to test, in testing, tested, test failed, on hold |
-| PO (Product Owner) | `DEMO`, `PRODUZIONE` | Amministra Sviluppatore e QA, gestisce deploy demo e produzione | unione degli stati di Sviluppatore e QA, più quelli di deploy |
+| Ruolo | Ambienti | Responsabilità | Transizioni manuali principali |
+|-------|----------|----------------|--------------------------------|
+| Sviluppatore | `INTEGRATION` | Sviluppo, senza potere decisionale | Presa in carico (`New` → `Confirmed`), rifiuto (`Rejected`) |
+| QA | `TEST`, `PERFORMANCE` | Deploy del prodotto realizzato dallo Sviluppatore | `Ready to test` → `In testing`, `Bug Fix`, `QA Completed` |
+| PO (Product Owner) | `DEMO`, `PRODUZIONE` | Amministra Sviluppatore e QA, gestisce deploy demo e produzione | Avvio dei deploy (`Ready for DEMO`, `Ready for prod`) e ritentativi dopo un errore |
 
-Le transizioni sono in parte manuali (presa in carico) e in parte automatiche, scatenate da eventi, come la creazione del branch o la fine della pipeline GitLab.
+I flussi di lavoro dei ruoli contengono **solo le transizioni manuali** (presa in carico, avvio di un deploy, ritentativi). Le altre sono automatiche, scatenate da eventi come la creazione del branch o la fine della pipeline GitLab ed eseguite dall'utente tecnico **Automation Bot**. Questo utente ha permessi di amministratore e il suo token API consente all'automazione di aggiornare i work package.
+
 
 **Campi personalizzati principali**
 
 | ID | Campo | Livello | Uso |
 |----|-------|---------|-----|
-| `customField1` | Ambiente target | work package | Ambiente su cui opera l'attività |
-| `customField3` | Tipo di rilascio (patch / minor / major) | work package | Prefisso del branch GitLab |
-| `customField7` | Tag immagine | work package | Tag dell'immagine prodotta dalla build |
-| `customField9` | Path GitLab | work package | url del repo GitLab |
-| `customField11` | Ambienti di progetto | progetto | Ambienti abilitati per il progetto |
-| `customField13` | dev-tag-verified | work package | flag di controllo sulla verifica del tag |
-| `customField14` | Deployed | work package | flag che stabilisce se il deploy è avvenuto correttamente |
+| `customField1` | Ambiente Target | work package | Ambiente su cui opera l'attività (`INTEGRATION`, `TEST`, `DEMO`, `PRODUZIONE`) |
+| `customField3` | Release type (`PATCH` / `MINOR` / `MAJOR`) | work package | Versionamento image tag |
+| `customField7` | Image Tag | work package | Tag dell'immagine prodotta dalla build |
+| `customField9` | Path GitLab | work package | URL del repository GitLab, validato con un'espressione regolare |
+| `customField11` | Ambiente Target (attributo di progetto) | progetto | Ambienti abilitati per il progetto |
+| `customField13` | dev-tag-verified | work package | Flag di controllo sulla verifica del tag |
+| `customField14` | deployed | work package | Flag che stabilisce se il deploy è avvenuto correttamente |
+
+> Gli ID dei campi sono assegnati da OpenProject in ordine di creazione. Se l'ordine cambia, vanno aggiornati nei workflow n8n e nei Sensor.
 
 ## Workflow n8n
 
-Tutti i workflow partono da un webhook, tranne `gitlab_build_tag`, che parte da un form di n8n.
+Tutti i workflow partono da un webhook, tranne `gitlab_build_tag`, che parte da un form trigger di n8n.
 
 | File | Webhook | Scopo |
 |------|---------|-------|
@@ -305,7 +319,7 @@ Tutti i workflow partono da un webhook, tranne `gitlab_build_tag`, che parte da 
 | `fromDevelopedToBugFix.json` | `developToBugFix` | Reimposta il flag `developed` quando un work package passa a bugfix |
 | `Check_TEST_wp.json` | `check-test-wp` | Valida il tag in ambiente di test (formato e collisioni con i tag del repository GitLab) e commenta l'esito |
 | `Sync_Request_Test.json` | `sync-test` | Avvia la sincronizzazione del deploy di test, ne controlla la salute e riporta l'esito. In caso di errore riporta il work package a `Ready to test` |
-| `retag_image_testToProd.json` | `qaCompletedToRetag` | Alla transizione a `QA completed` avvia la pipeline di retag, ne controlla l'esito e aggiorna il tag dell'immagine |
+| `retag_image_testToProd.json` | `qaCompletedToRetag` | Alla transizione a `QA Completed` avvia la pipeline di retag, ne controlla l'esito e aggiorna il tag dell'immagine |
 | `Deploy_demo.json` | `deploy-demo` | Verifica la transizione, avvia la sincronizzazione, controlla la salute del deploy e riporta l'esito |
 | `Deploy_prod.json` | `deploy-prod` | Come `Deploy_demo`, per l'ambiente di produzione |
 | `pm_tag_check.json` | `check-pm-wp` | Valida il tag lato PO (formato, duplicati in OpenProject, esistenza e unicità del tag di produzione) e commenta l'esito |
@@ -321,6 +335,8 @@ I cambi di stato dei work package sono registrati nella tabella `wp_status_event
 
 `apps/argo-events/values-secrets.yaml` definisce i Secret Kubernetes creati insieme ad Argo Events nei namespace `argo-events` e `n8n`.
 
+Il token API dell'utente **Automation Bot** di OpenProject, usato dall'automazione, va inserito nei Secret e nelle credenziali di n8n (vedi [`docs/openproject-setup.md`](docs/openproject-setup.md)).
+
 ## Troubleshooting
 
 | Sintomo | Causa probabile | Soluzione |
@@ -328,7 +344,8 @@ I cambi di stato dei work package sono registrati nella tabella `wp_status_event
 | `ImagePullBackOff` / errori TLS nel pull delle immagini | Proxy Zscaler che intercetta il TLS | Scaricare le immagini sull'host e importarle nei nodi Kind; verificare la CA in `kind.yaml` |
 | Argo Events ignora `imagePullPolicy: IfNotPresent` | In v1.9.11 il controller forza `imagePullPolicy: Always` | Usare immagini pre-caricate e verificare la policy effettiva sui pod generati |
 | GitLab o Argo CD non riescono a contattare il cluster | Il cluster Kind è locale e la rete Aruba non può raggiungerlo in ingresso | Le comunicazioni devono partire dal cluster (egress), tramite n8n; non configurare callback in ingresso |
-| Un campo personalizzato non compare nel payload del webhook | Campo non associato al Type, non attivo sul progetto o senza valore | Controllare Form configuration e attivazione sul progetto, e impostare un valore |
+| Un campo personalizzato non compare nel payload del webhook | Campo non associato al Type, non attivo sul progetto o senza valore | Controllare Form configuration e attivazione sul progetto, e impostare un valore (vedi la sezione "Verifica finale" di `docs/openproject-setup.md`) |
+| I workflow o i Sensor non trovano un campo o lo leggono vuoto | Gli ID dei campi personalizzati non coincidono con quelli attesi | Verificare gli ID in OpenProject e allinearli come descritto in `docs/openproject-setup.md` |
 | Il trigger scatta su modifiche non di stato | OpenProject emette `work_package:updated` per ogni modifica | Filtrare sullo stato corrente e validare la transizione in n8n |
 | Dati persi dopo la ricreazione del cluster | I volumi `hostPath` dipendono dal path montato sul worker | Controllare il mount in `kind.yaml` e i PV in `apps/` |
 
@@ -356,6 +373,7 @@ Dietro il proxy Zscaler le immagini non vengono scaricate dal cluster: si scaric
 
 ## Documentazione
 
+- [`docs/openproject-setup.md`](docs/openproject-setup.md): configurazione manuale di OpenProject.
 - [`docs/commands.md`](docs/commands.md): comandi utili.
 - [`docs/ingress-controller.md`](docs/ingress-controller.md): note sull'ingress controller.
 - [`docs/Proposta_tesi_SDLC_event_driven.docx`](docs/Proposta_tesi_SDLC_event_driven.docx): proposta di tesi.
