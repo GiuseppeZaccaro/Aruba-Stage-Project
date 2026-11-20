@@ -135,7 +135,7 @@
     },
     {
       "parameters": {
-        "amount": 15
+        "amount": 20
       },
       "id": "960cc487-ed02-4911-8ecd-c51872eb9794",
       "name": "Wait",
@@ -520,7 +520,7 @@
   "settings": {
     "executionOrder": "v1"
   },
-  "versionId": "be3d40ef-29ed-417f-b0cb-920a25eaf4ec",
+  "versionId": "8239cce4-e85b-4027-81d9-04ea0f8a5fe7",
   "meta": {
     "templateCredsSetupCompleted": true,
     "instanceId": "5822859a48b53436fa0b42b0f4ee5cb284637b93dc94a9e2d3c93d30d3ab834e"
