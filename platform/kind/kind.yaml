@@ -54,7 +54,7 @@ nodes:
   extraMounts:
       - hostPath: /mnt/c/certificato/zscaler.cer
         containerPath: /usr/local/share/ca-certificates/zscaler.crt
-      - hostPath: '/home/zaccaro/tirocinio-data'
+      - hostPath: '/home/giuse/tirocinio-data'
         containerPath: /data
   kubeadmConfigPatches:
   - |
